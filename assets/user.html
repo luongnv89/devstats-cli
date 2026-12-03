@@ -57,7 +57,7 @@ body { min-height: 100vh; display: flex; flex-direction: column; align-items: ce
 .r3 { grid-template-columns: repeat(4, 1fr); }
 .tile { border-radius: var(--r); padding: 20px 20px 18px; color: var(--ink); min-width: 0; position: relative; display: flex; flex-direction: column; }
 .tile .label { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; }
-.tile .big { font: 900 64px/1 var(--display); letter-spacing: -0.04em; white-space: nowrap; margin-top: auto; }
+.tile .big { font: 900 64px/1 var(--display); letter-spacing: -0.04em; white-space: nowrap; overflow: hidden; margin-top: auto; }
 .tile .sub { font: 800 19px/1.15 var(--display); letter-spacing: -0.01em; margin-top: 6px; }
 .tile .sub.alone { margin-top: auto; font-size: 26px; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; }
 .tall { min-height: 236px; }
@@ -76,7 +76,7 @@ body { min-height: 100vh; display: flex; flex-direction: column; align-items: ce
 .dots i.on { background: var(--ink); }
 .spark { position: absolute; top: 16px; right: 18px; width: 40px; height: 40px; }
 .mini { border: 1.5px solid rgba(244, 241, 234, .28); color: var(--paper); border-radius: 22px; padding: 14px 14px 12px; }
-.mini .label { font-size: 10px; letter-spacing: .06em; color: var(--muted); overflow-wrap: anywhere; }
+.mini .label { font-size: 10px; letter-spacing: .02em; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .mini .big { font-size: 26px; margin-top: 10px; }
 .mini .sub { font: 400 11px/1.3 var(--mono); color: var(--muted); margin-top: 4px; letter-spacing: 0; }
 .langs { padding: 8px 4px 0; }
@@ -132,6 +132,8 @@ a { color: inherit; }
   .tile { padding: 16px 14px 14px; border-radius: 22px; }
   .tile .big { font-size: 46px; }
   .mid .big { font-size: 28px; }
+  .r2 { grid-template-columns: repeat(2, 1fr); }
+  .r2 > .blue { grid-column: 1 / -1; }
   .r3 { grid-template-columns: repeat(2, 1fr); }
   .tall { min-height: 190px; }
   .langs .name, .power .lvl { font-size: 22px; }
@@ -230,10 +232,11 @@ a { color: inherit; }
   var stars = tile("blue", "mid", "Stars", compact(t.stars));
   stars.insertBefore(el("div", { class: "spark", "aria-hidden": "true" }), stars.firstChild.nextSibling);
   stars.querySelector(".spark").innerHTML = '<svg viewBox="0 0 40 40" width="40" height="40"><path d="M20 0 C21.5 13 27 18.5 40 20 C27 21.5 21.5 27 20 40 C18.5 27 13 21.5 0 20 C13 18.5 18.5 13 20 0Z" fill="#e8e6ff"/></svg>';
-  card.appendChild(el("div", { class: "row r2" },
-    tile("lavender", "mid", "Best month", null, h.best_month ? h.best_month.name : "—"),
-    tile("orange", "mid", "Best day", h.best_weekday ? h.best_weekday.day : "—"),
-    stars));
+  var bestMonth = tile("lavender", "mid", "Best month", null, h.best_month ? h.best_month.name : "—");
+  var bestDay = tile("orange", "mid", "Best day", h.best_weekday ? h.best_weekday.day : "—");
+  // Short names (Sep, Wed) for when the full name cannot fit even at the smallest size.
+  [bestMonth.lastChild, bestDay.lastChild].forEach(function (n) { n.setAttribute("data-short", n.textContent.slice(0, 3)); });
+  card.appendChild(el("div", { class: "row r2" }, bestMonth, bestDay, stars));
 
   // Row 3: the rest of the activity.
   function mini(label, big, sub) {
@@ -321,10 +324,12 @@ a { color: inherit; }
     el("span", { class: "brand" }, el("b"), "devstats"),
     el("span", { text: r.since + " → " + r.until })));
 
-  // Fit big numbers inside their tiles.
-  Array.prototype.forEach.call(document.querySelectorAll(".title, .tile .big, .tile .sub.alone"), function (b) {
+  // Fit big numbers and mini labels inside their tiles; fall back to short names last.
+  Array.prototype.forEach.call(document.querySelectorAll(".title, .tile .big, .tile .sub.alone, .mini .label"), function (b) {
     var size = parseFloat(getComputedStyle(b).fontSize);
-    while (b.scrollWidth > b.clientWidth && size > 12) { size -= 1; b.style.fontSize = size + "px"; }
+    var floor = b.classList.contains("label") ? 8 : 12;
+    while (b.scrollWidth > b.clientWidth && size > floor) { size -= 1; b.style.fontSize = size + "px"; }
+    if (b.scrollWidth > b.clientWidth && b.hasAttribute("data-short")) b.textContent = b.getAttribute("data-short");
   });
 
   var notes = document.getElementById("notes");

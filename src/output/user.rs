@@ -1094,4 +1094,19 @@ mod tests {
         assert!(!page.contains(PLACEHOLDER));
         assert!(page.contains("\"login\":\"octo\""));
     }
+
+    #[test]
+    fn html_card_text_fits_narrow_tiles() {
+        // Mini labels stay whole instead of breaking mid-word ("CONTRIBUTION / S").
+        assert!(!TEMPLATE.contains("overflow-wrap: anywhere"));
+        assert!(TEMPLATE.contains(".mini .label"));
+        // Phones get a two-column row 2 with Stars spanning it, and the fit loop
+        // falls back to short month and weekday names at its smallest size.
+        let phone = &TEMPLATE[TEMPLATE
+            .find("@media (max-width: 520px)")
+            .expect("phone breakpoint")..];
+        assert!(phone.contains(".r2 { grid-template-columns: repeat(2, 1fr); }"));
+        assert!(phone.contains(".r2 > .blue { grid-column: 1 / -1; }"));
+        assert!(TEMPLATE.contains("data-short"));
+    }
 }
