@@ -11,7 +11,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use super::html::embed_json;
 use super::table::{compact, thousands};
 use crate::error::{AppError, Result};
-use crate::style::components::{boxed, meter, table as grid, Col, Line};
+use crate::style::components::{boxed, table as grid, Col, Line};
 use crate::style::theme::Role;
 use crate::style::{round_half_up, sanitize, truncate, width, Mode};
 use crate::user::UserReport;
@@ -22,6 +22,10 @@ const PLACEHOLDER: &str = "__DEVSTATS_DATA__";
 const BAR_LANGUAGES: usize = 5;
 /// Width of the label column in the highlights box.
 const LABEL: usize = 14;
+/// Narrower terminals (a phone) get the borderless layout.
+pub const COMPACT_BELOW: usize = 60;
+/// One border color for every box: rotating colors read as noise, and red as an error.
+const BORDER: u8 = 0;
 /// Widest repository description in the top repositories table.
 const DESCRIPTION: usize = 48;
 
@@ -99,9 +103,16 @@ pub fn range_label(r: &UserReport, mode: &Mode) -> String {
     }
 }
 
-/// The styled card: one box per section, all the same width.
+/// The styled card: one box per section, all the same width. Below
+/// [`COMPACT_BELOW`] columns (a phone) the boxes go: each section is a heading rule
+/// followed by its lines at the full width, since borders would cost 4 cells a line.
 pub fn table(r: &UserReport, mode: &Mode) -> String {
-    let inner = mode.width.saturating_sub(4).max(20);
+    let compact = mode.width < COMPACT_BELOW;
+    let inner = if compact {
+        mode.width
+    } else {
+        mode.width.saturating_sub(4).max(20)
+    };
     let login = sanitize(&r.user.login, false);
     let mut sections: Vec<(String, Vec<Line>, String)> = vec![
         (
@@ -164,6 +175,24 @@ pub fn table(r: &UserReport, mode: &Mode) -> String {
             "by stars".into(),
         ));
     }
+    if compact {
+        return sections
+            .iter()
+            .map(|(title, lines, footer)| {
+                let mut out = heading(mode, title, mode.width);
+                for l in lines {
+                    out.push_str(&l.text);
+                    out.push('\n');
+                }
+                if !footer.is_empty() {
+                    out.push_str(&clip(mode, Role::Dim, footer, mode.width).text);
+                    out.push('\n');
+                }
+                out
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let natural = sections
         .iter()
         .flat_map(|(t, lines, f)| {
@@ -177,9 +206,19 @@ pub fn table(r: &UserReport, mode: &Mode) -> String {
     let bw = natural.max(60).min(mode.width);
     sections
         .into_iter()
-        .enumerate()
-        .map(|(i, (title, lines, footer))| boxed(mode, &title, &lines, &footer, bw, (i % 4) as u8))
+        .map(|(title, lines, footer)| boxed(mode, &title, &lines, &footer, bw, BORDER))
         .collect()
+}
+
+/// `── title ─────────`, `w` cells wide (ASCII: `-- title ---------`).
+fn heading(mode: &Mode, title: &str, w: usize) -> String {
+    let h = mode.g("─", "-");
+    let title = truncate(&sanitize(title, false), w.saturating_sub(4), mode.unicode());
+    let fill = w.saturating_sub(4 + width(&title));
+    let mut l = Line::of(mode, Role::Border(BORDER), &h.repeat(2));
+    l.pad(1).push(mode, Role::Title, &title).pad(1);
+    l.push(mode, Role::Border(BORDER), &h.repeat(fill));
+    l.text + "\n"
 }
 
 /// `text` in `role`, cut to `max` cells.
@@ -389,7 +428,7 @@ fn month_bars(mode: &Mode, counts: &[u64]) -> Line {
         let role = if lvl == 0 {
             Role::Dim
         } else {
-            Role::Grad((c as f64 / max as f64 * 100.0) as u8)
+            Role::Heat(lvl.div_ceil(2) as u8)
         };
         l.push(mode, role, glyph);
     }
@@ -626,12 +665,12 @@ fn insight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
     r.insights
         .iter()
         .flat_map(|i| {
-            let role = if i.kind == "achievement" {
-                Role::Lead
-            } else {
-                Role::Accent
+            // One accent for every insight; the glyph tells the kinds apart.
+            let glyph = match i.kind {
+                "achievement" => mode.g("★", "*"),
+                _ => mode.g("◆", "+"),
             };
-            let mut l = Line::of(mode, role, mode.g("★", "*"));
+            let mut l = Line::of(mode, Role::Lead, glyph);
             l.pad(1);
             if beside {
                 let title = clip(mode, Role::Title, &i.title, tw);
@@ -648,12 +687,33 @@ fn insight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
         .collect()
 }
 
+/// The power score as `cells` squares filled on the green activity ramp, then
+/// the score: a high power level must not end in red as the btop meter does.
+fn power_meter(mode: &Mode, score: u8, cells: usize) -> Line {
+    let mut l = Line::new();
+    for i in 1..=cells {
+        let pos = round_half_up(i as f64 * 100.0 / cells as f64) as u8;
+        if score >= pos {
+            let level = (pos as usize * 4).div_ceil(100).clamp(1, 4) as u8;
+            l.push(mode, Role::Heat(level), mode.g("■", "#"));
+        } else if !mode.unicode() {
+            l.push(mode, Role::Dim, ".");
+        } else if mode.color() {
+            l.push(mode, Role::Dim, "■");
+        } else {
+            l.push(mode, Role::Dim, "·");
+        }
+    }
+    l.push(mode, Role::Text, &format!(" {:>3}", format!("{score}%")));
+    l
+}
+
 fn power_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
     let p = &r.power;
     let mut head = Line::of(mode, Role::Lead, p.level);
     head.pad(LABEL.saturating_sub(width(p.level)).max(2));
     let cells = inner.saturating_sub(head.width + 5).clamp(5, 30);
-    head.append(&meter(mode, p.score as f64, cells));
+    head.append(&power_meter(mode, p.score, cells));
     let mut out = vec![head];
     out.extend(wrapped(mode, Role::Dim, p.description, 0, inner, 3));
     out
@@ -707,16 +767,18 @@ fn calendar_lines(r: &UserReport, mode: &Mode, inner: usize) -> (Vec<Line>, usiz
     // Month names above the first week of each month, where they fit.
     let mut header = Line::new();
     header.pad(4);
-    let mut col = 0;
+    // `end`: the column after the last label drawn; a label needs one free cell before it.
+    let mut end = 0;
     for w in 0..shown {
         let monday = start + Duration::days(((w + skip) * 7) as i64);
         let label_here = (0..7).any(|i| (monday + Duration::days(i)).day() == 1) || w == 0;
-        if label_here && col <= w && w + 3 <= shown {
+        let room = w == 0 || w > end;
+        if label_here && room && w + 3 <= shown {
             let sunday = monday + Duration::days(6);
             let month = if w == 0 { monday.max(first) } else { sunday };
-            header.pad(w - col);
+            header.pad(w - end);
             header.push(mode, Role::Dim, &month.format("%b").to_string());
-            col = w + 3;
+            end = w + 3;
         }
     }
 
@@ -731,11 +793,17 @@ fn calendar_lines(r: &UserReport, mode: &Mode, inner: usize) -> (Vec<Line>, usiz
                 }
                 Some(lvl) => {
                     let lvl = (*lvl).min(4) as usize;
-                    let g = if mode.unicode() { UNI[lvl] } else { ASCII[lvl] };
+                    // With color, GitHub-style squares on one green ramp; without
+                    // it, the glyph's density carries the level.
+                    let g = match (mode.color(), mode.unicode()) {
+                        (true, true) if lvl > 0 => "■",
+                        (_, true) => UNI[lvl],
+                        (_, false) => ASCII[lvl],
+                    };
                     let role = if lvl == 0 {
                         Role::Dim
                     } else {
-                        Role::Grad((lvl as u8 - 1) * 33)
+                        Role::Heat(lvl as u8)
                     };
                     l.push(mode, role, g);
                 }
@@ -922,14 +990,80 @@ mod tests {
         let words: Vec<&str> = r.power.description.split(' ').collect();
         let tail = words[words.len() - 2..].join(" ");
         assert!(out.contains(&tail), "power description cut: {out}");
-        // The highlights box cuts nothing at 40 columns.
+        // The highlights section cuts nothing at 40 columns.
         let highlights: String = out
-            .split("highlights")
+            .split("── highlights")
             .nth(1)
-            .and_then(|s| s.split("╰").next())
+            .and_then(|s| s.split("── activity").next())
             .unwrap()
             .into();
         assert!(!highlights.contains('…'), "{highlights}");
+    }
+
+    #[test]
+    fn phones_get_the_borderless_layout() {
+        let r = report();
+        let narrow = table(
+            &r,
+            &Mode::styled(Tier::None, Glyphs::Unicode, COMPACT_BELOW - 1),
+        );
+        assert!(!narrow.contains('│') && !narrow.contains('╭'), "{narrow}");
+        assert!(narrow.starts_with("── devstats · @octo ─"), "{narrow}");
+        assert!(narrow.contains("\n\n── highlights ─"));
+        let wide = table(
+            &r,
+            &Mode::styled(Tier::None, Glyphs::Unicode, COMPACT_BELOW),
+        );
+        assert!(wide.starts_with("╭─┐devstats · @octo┌"), "{wide}");
+        let ascii = table(&r, &Mode::styled(Tier::None, Glyphs::Ascii, 40));
+        assert!(ascii.starts_with("-- devstats - @octo -"), "{ascii}");
+    }
+
+    #[test]
+    fn activity_is_drawn_in_green_never_red() {
+        let r = report();
+        let m = Mode::styled(Tier::TrueColor, Glyphs::Unicode, 100);
+        let (cal, _) = calendar_lines(&r, &m, 96);
+        let counts: Vec<u64> = r.monthly.iter().map(|x| x.contributions).collect();
+        let mut text: String = cal.iter().map(|l| l.text.as_str()).collect();
+        text.push_str(&month_bars(&m, &counts).text);
+        let (hr, hg, hb) = crate::style::theme::gradient(100);
+        let (mr, mg, mb) = crate::style::theme::gradient(50);
+        for red in [
+            format!("38;2;{hr};{hg};{hb}"),
+            format!("38;2;{mr};{mg};{mb}"),
+        ] {
+            assert!(
+                !text.contains(&red),
+                "the busy end of the old gradient is back"
+            );
+        }
+        assert!(text.contains('■'), "colored calendar cells are squares");
+        let meter = power_meter(&m, 100, 20).text;
+        assert!(
+            !meter.contains(&format!("38;2;{hr};{hg};{hb}")),
+            "{meter:?}"
+        );
+        assert_eq!(
+            strip(&power_meter(&Mode::styled(Tier::None, Glyphs::Unicode, 80), 50, 4).text),
+            "■■·· 50%"
+        );
+    }
+
+    #[test]
+    fn month_labels_sit_on_their_week_and_never_touch() {
+        for w in [40, 48, 60, 100] {
+            let m = Mode::styled(Tier::None, Glyphs::Unicode, w);
+            let (lines, _) = calendar_lines(&report(), &m, w - 4);
+            let header = &lines[0].text;
+            let words: Vec<&str> = header.split_whitespace().collect();
+            assert!(
+                words.iter().all(|x| x.chars().count() == 3),
+                "{w}: {header:?}"
+            );
+            // Every label starts in a column whose week holds the 1st of that month.
+            assert!(header.starts_with("    "), "{header:?}");
+        }
     }
 
     #[test]
