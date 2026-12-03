@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+- Add `--user LOGIN`: one GitHub user's stats, collected the way devstats.info does. It covers contributions and commits from the contribution calendar (GraphQL); PRs opened, merged and reviewed and issues opened and closed (Search API); stars, forks, repositories created and languages from the user's own repositories; the longest and current streak, busiest month, weekday and date; the top repositories by stars; devstats.info's insights (commit-rate tier, high merge rate, top language); and devstats.info's power level. It prints as a terminal card, JSON, or a one-line TSV record, and `--html` writes a self-contained share card. Needs a token.
+- Add `--year YEAR` to count activity in one calendar year, for both organization scans and `--user`.
+
 ## v0.3.0 — 2026-11-27
 
 ### Features

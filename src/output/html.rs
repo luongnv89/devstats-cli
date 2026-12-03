@@ -10,7 +10,7 @@ const PLACEHOLDER: &str = "__DEVSTATS_DATA__";
 
 /// JSON that is safe inside `<script type="application/json">`: nothing in it can close
 /// the tag, open a comment, or break a JS string (`<`, `>`, `&`, U+2028, U+2029 escaped).
-pub fn embed_json(report: &Report) -> String {
+pub fn embed_json<T: serde::Serialize>(report: &T) -> String {
     let json = serde_json::to_string(report).expect("report serializes");
     let mut out = String::with_capacity(json.len() + 64);
     for c in json.chars() {

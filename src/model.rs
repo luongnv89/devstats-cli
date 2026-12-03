@@ -152,6 +152,8 @@ pub struct Range {
     pub period: Option<Period>,
     /// Human label for `period`, e.g. "last 1 year".
     pub period_label: Option<&'static str>,
+    /// The calendar year given with --year, or null.
+    pub year: Option<i32>,
     pub since: Option<String>,
     pub until: Option<String>,
     /// Start date of the first of the 52 `activity` weeks.

@@ -58,8 +58,9 @@ pub fn range_label(r: &Report, mode: &Mode) -> String {
         (None, Some(u)) => format!("until {u}"),
         (Some(s), Some(u)) => format!("{s} {} {u}", mode.g("→", "to")),
     };
-    match r.range.period_label {
-        Some(label) if label != dates => format!("{label} ({dates})"),
+    match (r.range.year, r.range.period_label) {
+        (Some(y), _) => y.to_string(),
+        (None, Some(label)) if label != dates => format!("{label} ({dates})"),
         _ => dates,
     }
 }
@@ -508,6 +509,7 @@ mod tests {
             range: Range {
                 period: None,
                 period_label: None,
+                year: None,
                 since: Some("2025-01-01".into()),
                 until: Some("2025-12-31".into()),
                 activity_from: "2025-01-05".into(),

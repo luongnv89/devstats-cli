@@ -1,0 +1,347 @@
+//! One GitHub user's activity, the way devstats.info collects it: the profile, the
+//! contribution calendar (GraphQL), pull request / review / issue counts (Search API),
+//! and the user's own repositories with their stars, forks and languages.
+
+use chrono::{Duration, NaiveDate};
+use serde_json::{json, Value};
+
+use super::{encode_query, stats::par_map, unexpected, Client, Pages};
+use crate::error::{AppError, Result};
+
+#[derive(Debug, Clone, Default)]
+pub struct Profile {
+    pub login: String,
+    pub name: Option<String>,
+    pub avatar_url: String,
+    pub html_url: String,
+    pub bio: Option<String>,
+    pub company: Option<String>,
+    pub location: Option<String>,
+    pub blog: Option<String>,
+    pub twitter: Option<String>,
+    pub followers: u64,
+    pub following: u64,
+    pub public_repos: u64,
+    pub created_at: Option<NaiveDate>,
+}
+
+/// The contribution calendar and its per-type totals for a date range.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Calendar {
+    /// Contributions per day inside the range, oldest first.
+    pub days: Vec<(NaiveDate, u64)>,
+    pub total: u64,
+    pub commits: u64,
+    pub issues: u64,
+    pub prs: u64,
+    pub reviews: u64,
+    /// Contributions to private repositories, counted only as a number.
+    pub restricted: u64,
+}
+
+/// Counts from the Search API (each query is one request with `per_page=1`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchCounts {
+    pub prs: u64,
+    pub prs_merged: u64,
+    pub prs_reviewed: u64,
+    pub issues: u64,
+    pub issues_closed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnedRepo {
+    pub name: String,
+    pub full_name: String,
+    pub html_url: String,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub stars: u64,
+    pub forks: u64,
+    pub fork: bool,
+    pub archived: bool,
+    pub created: Option<NaiveDate>,
+    pub pushed: Option<NaiveDate>,
+}
+
+fn date(v: &Value) -> Option<NaiveDate> {
+    v.as_str()
+        .and_then(|s| s.get(..10))
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Look up a user. `Ok(None)` when GitHub has no such account; an organization is
+/// an input error that points at the organization scan instead.
+pub fn profile(client: &Client, login: &str) -> Result<Option<Profile>> {
+    let path = format!("/users/{login}");
+    let r = client.get(&path)?;
+    if r.status == 404 {
+        return Ok(None);
+    }
+    if r.status != 200 {
+        return Err(unexpected(&client.url(&path), &r));
+    }
+    let b = &r.body;
+    if b["type"].as_str() == Some("Organization") {
+        return Err(
+            AppError::input(format!("'{login}' is an organization, not a user")).hint(format!(
+                "drop --user to rank its contributors: devstats {login}"
+            )),
+        );
+    }
+    let login = b["login"].as_str().unwrap_or(login).to_string();
+    Ok(Some(Profile {
+        name: text(&b["name"]),
+        avatar_url: b["avatar_url"].as_str().unwrap_or_default().to_string(),
+        html_url: b["html_url"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("https://github.com/{login}")),
+        bio: text(&b["bio"]),
+        company: text(&b["company"]),
+        location: text(&b["location"]),
+        blog: text(&b["blog"]),
+        twitter: text(&b["twitter_username"]),
+        followers: b["followers"].as_u64().unwrap_or(0),
+        following: b["following"].as_u64().unwrap_or(0),
+        public_repos: b["public_repos"].as_u64().unwrap_or(0),
+        created_at: date(&b["created_at"]),
+        login,
+    }))
+}
+
+const CALENDAR_QUERY: &str = "query($login: String!, $from: DateTime!, $to: DateTime!) {
+  user(login: $login) {
+    contributionsCollection(from: $from, to: $to) {
+      contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } }
+      totalCommitContributions
+      totalIssueContributions
+      totalPullRequestContributions
+      totalPullRequestReviewContributions
+      restrictedContributionsCount
+    }
+  }
+}";
+
+/// Date windows of at most one year covering `from..=to` (GitHub's limit per query).
+pub fn year_windows(from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, NaiveDate)> {
+    let mut out = Vec::new();
+    let mut start = from;
+    while start <= to {
+        let end = (start + Duration::days(364)).min(to);
+        out.push((start, end));
+        start = end + Duration::days(1);
+    }
+    out
+}
+
+/// The contribution calendar for `from..=to`, one GraphQL query per year.
+pub fn calendar(client: &Client, login: &str, from: NaiveDate, to: NaiveDate) -> Result<Calendar> {
+    let mut cal = Calendar::default();
+    for (start, end) in year_windows(from, to) {
+        let vars = json!({
+            "login": login,
+            "from": format!("{start}T00:00:00Z"),
+            "to": format!("{end}T23:59:59Z"),
+        });
+        let r = client.graphql(CALENDAR_QUERY, vars)?;
+        if r.status != 200 {
+            return Err(unexpected("the GraphQL API", &r));
+        }
+        if let Some(msg) = r.body["errors"][0]["message"].as_str() {
+            return Err(AppError::runtime(format!("GitHub GraphQL error: {msg}")));
+        }
+        let c = &r.body["data"]["user"]["contributionsCollection"];
+        if c.is_null() {
+            return Err(AppError::runtime(format!(
+                "GitHub returned no contribution calendar for '{login}'"
+            )));
+        }
+        merge_window(&mut cal, c, start, end);
+    }
+    Ok(cal)
+}
+
+/// Add one window's collection to `cal`, keeping only days inside `start..=end`
+/// (the calendar's first and last weeks spill over the window).
+fn merge_window(cal: &mut Calendar, c: &Value, start: NaiveDate, end: NaiveDate) {
+    let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    cal.commits += n("totalCommitContributions");
+    cal.issues += n("totalIssueContributions");
+    cal.prs += n("totalPullRequestContributions");
+    cal.reviews += n("totalPullRequestReviewContributions");
+    cal.restricted += n("restrictedContributionsCount");
+    let weeks = c["contributionCalendar"]["weeks"].as_array();
+    for day in weeks.into_iter().flatten().flat_map(|w| {
+        w["contributionDays"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }) {
+        let Some(d) = date(&day["date"]) else {
+            continue;
+        };
+        if d < start || d > end {
+            continue;
+        }
+        let count = day["contributionCount"].as_u64().unwrap_or(0);
+        cal.total += count;
+        cal.days.push((d, count));
+    }
+    cal.days.sort_by_key(|(d, _)| *d);
+    cal.days.dedup_by_key(|(d, _)| *d);
+}
+
+/// `total_count` of one issue search; 0 when GitHub answers 422 (nothing searchable).
+fn search_count(client: &Client, q: &str) -> Result<u64> {
+    let path = format!("/search/issues?q={}&per_page=1", encode_query(q));
+    let r = client.get(&path)?;
+    match r.status {
+        200 => Ok(r.body["total_count"].as_u64().unwrap_or(0)),
+        422 => Ok(0),
+        _ => Err(unexpected(&client.url(&path), &r)),
+    }
+}
+
+/// Pull requests opened, merged and reviewed, and issues opened and closed, in the
+/// range (the same five queries devstats.info runs).
+pub fn search_counts(
+    client: &Client,
+    login: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<SearchCounts> {
+    let span = format!("{from}..{to}");
+    Ok(SearchCounts {
+        prs: search_count(client, &format!("author:{login} type:pr created:{span}"))?,
+        prs_merged: search_count(
+            client,
+            &format!("author:{login} type:pr is:merged merged:{span}"),
+        )?,
+        prs_reviewed: search_count(
+            client,
+            &format!("reviewed-by:{login} type:pr created:{span}"),
+        )?,
+        issues: search_count(client, &format!("author:{login} type:issue created:{span}"))?,
+        issues_closed: search_count(
+            client,
+            &format!("author:{login} type:issue is:closed closed:{span}"),
+        )?,
+    })
+}
+
+/// Every repository the user owns (GitHub lists only the public ones).
+pub fn owned_repos(client: &Client, login: &str) -> Result<Vec<OwnedRepo>> {
+    let path = format!("/users/{login}/repos?type=owner&per_page=100");
+    let items = match client.get_all(&path)? {
+        Pages::All(items) => items,
+        Pages::Stopped { resp, .. } if resp.status == 404 => vec![],
+        Pages::Stopped { url, resp } => return Err(unexpected(&url, &resp)),
+    };
+    Ok(items.iter().filter_map(owned_repo).collect())
+}
+
+fn owned_repo(v: &Value) -> Option<OwnedRepo> {
+    let name = v["name"].as_str()?.to_string();
+    Some(OwnedRepo {
+        full_name: v["full_name"].as_str().unwrap_or(&name).to_string(),
+        html_url: v["html_url"].as_str().unwrap_or_default().to_string(),
+        description: text(&v["description"]),
+        language: text(&v["language"]),
+        stars: v["stargazers_count"].as_u64().unwrap_or(0),
+        forks: v["forks_count"].as_u64().unwrap_or(0),
+        fork: v["fork"].as_bool().unwrap_or(false),
+        archived: v["archived"].as_bool().unwrap_or(false),
+        created: date(&v["created_at"]),
+        pushed: date(&v["pushed_at"]),
+        name,
+    })
+}
+
+/// Bytes of code per language for each repository (`/repos/{full_name}/languages`).
+/// A repository whose languages cannot be read counts as having none.
+pub fn languages(
+    client: &Client,
+    repos: &[&OwnedRepo],
+    jobs: usize,
+) -> Result<Vec<Vec<(String, u64)>>> {
+    par_map(repos, jobs, |r| {
+        let path = format!("/repos/{}/languages", r.full_name);
+        let resp = client.get(&path)?;
+        let Some(map) = resp.body.as_object().filter(|_| resp.status == 200) else {
+            client.ui.debug(&format!(
+                "no languages for {} ({})",
+                r.full_name, resp.status
+            ));
+            return Ok(vec![]);
+        };
+        Ok(map
+            .iter()
+            .filter_map(|(k, v)| v.as_u64().map(|b| (k.clone(), b)))
+            .collect())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn windows_cover_the_range_in_year_chunks() {
+        assert_eq!(
+            year_windows(d("2026-01-01"), d("2026-12-31")),
+            [(d("2026-01-01"), d("2026-12-31"))]
+        );
+        let w = year_windows(d("2024-01-01"), d("2026-03-01"));
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0], (d("2024-01-01"), d("2024-12-30")));
+        assert_eq!(w[1].0, d("2024-12-31"));
+        assert_eq!(w[2].1, d("2026-03-01"));
+        for pair in w.windows(2) {
+            assert_eq!(
+                pair[0].1 + Duration::days(1),
+                pair[1].0,
+                "no gap, no overlap"
+            );
+        }
+        assert!(year_windows(d("2026-02-01"), d("2026-01-01")).is_empty());
+    }
+
+    #[test]
+    fn merge_window_keeps_days_inside_the_window() {
+        let c = json!({
+            "contributionCalendar": {"totalContributions": 9, "weeks": [
+                {"contributionDays": [
+                    {"date": "2025-12-31", "contributionCount": 4},
+                    {"date": "2026-01-01", "contributionCount": 2},
+                ]},
+                {"contributionDays": [{"date": "2026-01-02", "contributionCount": 3}]}
+            ]},
+            "totalCommitContributions": 5,
+            "totalIssueContributions": 1,
+            "totalPullRequestContributions": 2,
+            "totalPullRequestReviewContributions": 1,
+            "restrictedContributionsCount": 7
+        });
+        let mut cal = Calendar::default();
+        merge_window(&mut cal, &c, d("2026-01-01"), d("2026-12-31"));
+        assert_eq!(cal.days, [(d("2026-01-01"), 2), (d("2026-01-02"), 3)]);
+        assert_eq!(cal.total, 5, "the 2025 day is outside the window");
+        assert_eq!(
+            (cal.commits, cal.prs, cal.reviews, cal.issues),
+            (5, 2, 1, 1)
+        );
+        assert_eq!(cal.restricted, 7);
+    }
+}

@@ -55,6 +55,7 @@ API responses are cached for an hour per token, so re-sorting or re-rendering co
 | HTML report | One offline file: KPI tiles, charts, sortable and searchable table, light/dark |
 | Scriptable | `--format json` or `tsv`; plain TSV automatically when stdout is piped |
 | GitHub Enterprise | Point `--api-url` at your server |
+| One user's year | `--user LOGIN`: contributions, streaks, best month and weekday, stars, languages, power level, as a terminal card or an HTML share card |
 
 ## Quick start
 
@@ -195,6 +196,33 @@ Every contributor as TSV:
 devstats anthropics --format tsv --top 0 > contributors.tsv
 ```
 
+### One user's year
+
+`--user` profiles one GitHub user instead of ranking contributors, the way
+[devstats.info](https://www.devstats.info) does: contributions and commits, pull requests
+(merged, reviewed), issues (closed), longest and current streak, busiest month, weekday and
+date, stars and forks on their own repositories, languages, top repositories, insights
+(devstats.info's "Prolific Committer", "High Merge Rate", "Rust Specialist" and so on), a
+power level, and a contribution calendar. `--year` picks a calendar year; `--period`, `--since` and `--until`
+work too.
+
+```bash
+devstats --user luongnv89 --year 2026
+devstats --user https://github.com/luongnv89 --year 2026 --html card.html
+devstats --user luongnv89 --format json | jq '.highlights'
+```
+
+`--html` writes a self-contained share card. `--format tsv` prints one line: login,
+contributions, commits, prs, prs_merged, prs_reviewed, issues, issues_closed, stars, forks,
+repos_created, active_days, longest_streak, current_streak, followers, power, power_level.
+
+`--user` needs a token, because GitHub serves the contribution calendar only through its
+GraphQL API, which requires authentication. Stars, forks and languages come from the
+public repositories the user owns; forks are left out unless you pass `--include-forks`.
+The power level uses devstats.info's formula (commits + 5 x PRs + 2 x issues + 10 x
+repositories created, on a log scale to 100). devstats.info's "Top X%" rank needs its
+community database, so the CLI doesn't show one.
+
 ## FAQ
 
 **Why do some contributors show 0 lines?** GitHub reports 0 lines for repositories with
@@ -257,6 +285,8 @@ given as a whole is counted once. An unknown name prints a warning and the other
 
 | Option | Default | What it does |
 |---|---|---|
+| `-u, --user LOGIN` | | Profile one GitHub user instead of ranking contributors (see [One user's year](#one-users-year)) |
+| `-y, --year YEAR` | | Only count activity in this calendar year |
 | `--html [PATH]` | `devstats-report.html` | Also write the HTML report. Put it after the targets, or use `--html=PATH` |
 | `-f, --format` | `table` | `table`, `json`, or `tsv` on stdout |
 | `-s, --sort` | `commits` | `commits`, `additions`, `deletions`, `lines`, `prs`, `issues`, `repos` |

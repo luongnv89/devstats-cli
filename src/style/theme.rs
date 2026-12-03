@@ -24,6 +24,8 @@ pub enum Role {
     Grad(u8),
     /// The highest value in a table column (bold cyan, a color no other cell uses).
     Lead,
+    /// Categorical series 0-5 (languages): one distinct hue each; 5 is "other".
+    Series(u8),
 }
 
 const BORDERS: [(u8, u8, u8); 4] = [
@@ -43,6 +45,22 @@ const LOW: (u8, u8, u8) = (0x77, 0xca, 0x9b);
 const MID: (u8, u8, u8) = (0xcb, 0xc0, 0x6c);
 const HIGH: (u8, u8, u8) = (0xdc, 0x4c, 0x4c);
 const LEAD: (u8, u8, u8) = (0x56, 0xc8, 0xe8);
+const SERIES: [(u8, u8, u8); 6] = [
+    (0xd4, 0xff, 0x3f),
+    (0xff, 0x4f, 0xb4),
+    (0xc7, 0xb5, 0xff),
+    (0xff, 0x7a, 0x2e),
+    (0x5b, 0x74, 0xff),
+    (0x8a, 0x8f, 0x98),
+];
+const SERIES16: [AnsiColor; 6] = [
+    AnsiColor::BrightGreen,
+    AnsiColor::BrightMagenta,
+    AnsiColor::BrightWhite,
+    AnsiColor::BrightYellow,
+    AnsiColor::BrightBlue,
+    AnsiColor::White,
+];
 
 /// Gradient color at position 0-100: linear low→mid over 0-50, mid→high over 50-100.
 pub fn gradient(pos: u8) -> (u8, u8, u8) {
@@ -113,6 +131,10 @@ pub fn style(role: Role, tier: Tier) -> Style {
         Role::Lead => s
             .fg_color(rgb(tier, LEAD, AnsiColor::BrightCyan))
             .effects(Effects::BOLD),
+        Role::Series(i) => {
+            let i = (i as usize).min(SERIES.len() - 1);
+            s.fg_color(rgb(tier, SERIES[i], SERIES16[i]))
+        }
     }
 }
 

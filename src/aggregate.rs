@@ -18,6 +18,8 @@ pub struct Options {
     pub until: Option<NaiveDate>,
     /// The preset that produced `since`, if any (shown in the report header).
     pub period: Option<Period>,
+    /// The calendar year given with --year, if any.
+    pub year: Option<i32>,
     pub include_bots: bool,
     pub sort: SortKey,
     pub top: usize,
@@ -322,6 +324,7 @@ pub fn build(orgs: &[OrgData], o: &Options) -> Report {
         range: Range {
             period: o.period,
             period_label: o.period.map(|p| p.label()),
+            year: o.year,
             since: o.since.map(|d| d.to_string()),
             until: o.until.map(|d| d.to_string()),
             activity_from: week_label(win.act_start),
@@ -425,6 +428,7 @@ mod tests {
             since: None,
             until: None,
             period: None,
+            year: None,
             include_bots: false,
             sort: SortKey::Commits,
             top: 0,

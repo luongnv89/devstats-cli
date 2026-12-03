@@ -68,6 +68,10 @@ expect 2 "cannot be used with" "--period with --since"  -- acme --period 6m --si
 expect 2 "cannot be used with" "--quiet with --verbose" -- acme --quiet --verbose
 expect 2 "after --until"       "--since after --until"  -- acme --since 2026-02-01 --until 2026-01-01 --api-url "$DEAD_API"
 
+expect 2 "cannot be used with" "--user with a target"   -- --user octo acme
+expect 2 "cannot be used with" "--year with --period"   -- acme --year 2025 --period 3m
+expect 2 "needs a GitHub token" "--user without a token" -- --user octo --api-url "$DEAD_API"
+
 echo "-- input errors (exit 3)"
 expect 3 "not a GitHub organization" "junk target" -- "not an org" --api-url "$DEAD_API"
 
