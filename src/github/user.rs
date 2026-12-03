@@ -199,6 +199,166 @@ fn merge_window(cal: &mut Calendar, c: &Value, start: NaiveDate, end: NaiveDate)
     cal.days.dedup_by_key(|(d, _)| *d);
 }
 
+/// What one user did in each repository they contributed to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProjectCounts {
+    pub url: String,
+    pub commits: u64,
+    pub prs: u64,
+    pub issues: u64,
+    pub reviews: u64,
+}
+
+impl ProjectCounts {
+    pub fn total(&self) -> u64 {
+        self.commits + self.prs + self.issues + self.reviews
+    }
+}
+
+/// Contributions per repository and commits per day, from GitHub's
+/// `*ContributionsByRepository` lists.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RepoActivity {
+    /// Keyed by `owner/name`.
+    pub projects: std::collections::BTreeMap<String, ProjectCounts>,
+    pub commits_per_day: std::collections::BTreeMap<NaiveDate, u64>,
+    /// A month hit GitHub's 100-repository or 100-day list limit, so counts may be low.
+    pub truncated: bool,
+}
+
+const ACTIVITY_QUERY: &str = "query($login: String!, $from: DateTime!, $to: DateTime!) {
+  user(login: $login) {
+    contributionsCollection(from: $from, to: $to) {
+      commitContributionsByRepository(maxRepositories: 100) {
+        repository { nameWithOwner url }
+        contributions(first: 100) { totalCount pageInfo { hasNextPage } nodes { occurredAt commitCount } }
+      }
+      pullRequestContributionsByRepository(maxRepositories: 100) {
+        repository { nameWithOwner url } contributions(first: 1) { totalCount }
+      }
+      issueContributionsByRepository(maxRepositories: 100) {
+        repository { nameWithOwner url } contributions(first: 1) { totalCount }
+      }
+      pullRequestReviewContributionsByRepository(maxRepositories: 100) {
+        repository { nameWithOwner url } contributions(first: 1) { totalCount }
+      }
+    }
+  }
+}";
+
+/// Calendar-month windows covering `from..=to` (the first and last are partial).
+pub fn month_windows(from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, NaiveDate)> {
+    use chrono::Datelike;
+    let mut out = Vec::new();
+    let mut start = from;
+    while start <= to {
+        let next = if start.month() == 12 {
+            NaiveDate::from_ymd_opt(start.year() + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(start.year(), start.month() + 1, 1)
+        };
+        let Some(next) = next else { break };
+        let end = (next - Duration::days(1)).min(to);
+        out.push((start, end));
+        start = next;
+    }
+    out
+}
+
+/// The local calendar day of a contribution. GitHub stamps it at midnight in the
+/// user's time zone, written in UTC (`2026-08-31T07:00:00Z` is Aug 31 at UTC-7;
+/// `2026-08-30T22:00:00Z` is Aug 31 at UTC+2), so a time past noon is the next day.
+pub fn local_day(occurred_at: &str) -> Option<NaiveDate> {
+    let day = NaiveDate::parse_from_str(occurred_at.get(..10)?, "%Y-%m-%d").ok()?;
+    let hour: u32 = occurred_at
+        .get(11..13)
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(0);
+    Some(if hour >= 12 {
+        day + Duration::days(1)
+    } else {
+        day
+    })
+}
+
+/// Per-repository contributions and commits per day for `from..=to`, one GraphQL
+/// query per calendar month so no list outgrows GitHub's limit of 100 entries.
+pub fn repo_activity(
+    client: &Client,
+    login: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+    jobs: usize,
+) -> Result<RepoActivity> {
+    let months = month_windows(from, to);
+    let bodies = par_map(&months, jobs, |&(start, end)| {
+        let vars = json!({
+            "login": login,
+            "from": format!("{start}T00:00:00Z"),
+            "to": format!("{end}T23:59:59Z"),
+        });
+        let r = client.graphql(ACTIVITY_QUERY, vars)?;
+        if r.status != 200 {
+            return Err(unexpected("the GraphQL API", &r));
+        }
+        if let Some(msg) = r.body["errors"][0]["message"].as_str() {
+            return Err(AppError::runtime(format!("GitHub GraphQL error: {msg}")));
+        }
+        Ok(r.body["data"]["user"]["contributionsCollection"].clone())
+    })?;
+    let mut out = RepoActivity::default();
+    for (body, &(start, end)) in bodies.iter().zip(&months) {
+        merge_activity(&mut out, body, start, end);
+    }
+    Ok(out)
+}
+
+/// Add one month's `*ContributionsByRepository` lists to `out`.
+pub fn merge_activity(out: &mut RepoActivity, c: &Value, start: NaiveDate, end: NaiveDate) {
+    let lists = [
+        "commitContributionsByRepository",
+        "pullRequestContributionsByRepository",
+        "issueContributionsByRepository",
+        "pullRequestReviewContributionsByRepository",
+    ];
+    for (kind, key) in lists.iter().enumerate() {
+        let entries = c[key].as_array().map(Vec::as_slice).unwrap_or_default();
+        out.truncated |= entries.len() >= 100;
+        for e in entries {
+            let Some(name) = e["repository"]["nameWithOwner"].as_str() else {
+                continue;
+            };
+            let p = out.projects.entry(name.to_string()).or_default();
+            if p.url.is_empty() {
+                p.url = e["repository"]["url"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+            let n = e["contributions"]["totalCount"].as_u64().unwrap_or(0);
+            match kind {
+                0 => p.commits += n,
+                1 => p.prs += n,
+                2 => p.issues += n,
+                _ => p.reviews += n,
+            }
+            if kind != 0 {
+                continue;
+            }
+            out.truncated |= e["contributions"]["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+            for node in e["contributions"]["nodes"].as_array().into_iter().flatten() {
+                let Some(day) = node["occurredAt"].as_str().and_then(local_day) else {
+                    continue;
+                };
+                // A local day can spill one day past the UTC window; keep it in range.
+                let day = day.clamp(start, end);
+                *out.commits_per_day.entry(day).or_default() +=
+                    node["commitCount"].as_u64().unwrap_or(0);
+            }
+        }
+    }
+}
+
 /// `total_count` of one issue search; 0 when GitHub answers 422 (nothing searchable).
 fn search_count(client: &Client, q: &str) -> Result<u64> {
     let path = format!("/search/issues?q={}&per_page=1", encode_query(q));
@@ -316,6 +476,60 @@ mod tests {
             );
         }
         assert!(year_windows(d("2026-02-01"), d("2026-01-01")).is_empty());
+    }
+
+    #[test]
+    fn month_windows_split_at_month_ends() {
+        let w = month_windows(d("2025-12-03"), d("2026-02-10"));
+        assert_eq!(
+            w,
+            [
+                (d("2025-12-03"), d("2025-12-31")),
+                (d("2026-01-01"), d("2026-01-31")),
+                (d("2026-02-01"), d("2026-02-10")),
+            ]
+        );
+        assert_eq!(month_windows(d("2026-01-01"), d("2026-12-31")).len(), 12);
+    }
+
+    #[test]
+    fn local_day_undoes_the_utc_offset() {
+        assert_eq!(local_day("2026-08-31T07:00:00Z"), Some(d("2026-08-31")));
+        assert_eq!(local_day("2026-08-30T22:00:00Z"), Some(d("2026-08-31")));
+        assert_eq!(local_day("2026-08-31T00:00:00Z"), Some(d("2026-08-31")));
+        assert_eq!(local_day("junk"), None);
+    }
+
+    #[test]
+    fn merge_activity_sums_projects_and_days() {
+        let month = json!({
+            "commitContributionsByRepository": [
+                {"repository": {"nameWithOwner": "a/x", "url": "https://github.com/a/x"},
+                 "contributions": {"totalCount": 5, "pageInfo": {"hasNextPage": false}, "nodes": [
+                    {"occurredAt": "2026-03-02T07:00:00Z", "commitCount": 3},
+                    {"occurredAt": "2026-03-03T07:00:00Z", "commitCount": 2}]}},
+                {"repository": {"nameWithOwner": "b/y", "url": "https://github.com/b/y"},
+                 "contributions": {"totalCount": 4, "pageInfo": {"hasNextPage": false}, "nodes": [
+                    {"occurredAt": "2026-03-02T07:00:00Z", "commitCount": 4}]}}
+            ],
+            "pullRequestContributionsByRepository": [
+                {"repository": {"nameWithOwner": "c/z", "url": "https://github.com/c/z"}, "contributions": {"totalCount": 2}}
+            ],
+            "issueContributionsByRepository": [],
+            "pullRequestReviewContributionsByRepository": [
+                {"repository": {"nameWithOwner": "a/x", "url": "https://github.com/a/x"}, "contributions": {"totalCount": 1}}
+            ]
+        });
+        let mut a = RepoActivity::default();
+        merge_activity(&mut a, &month, d("2026-03-01"), d("2026-03-31"));
+        merge_activity(&mut a, &month, d("2026-03-01"), d("2026-03-31"));
+        assert_eq!(a.projects.len(), 3);
+        assert_eq!(a.projects["a/x"].commits, 10);
+        assert_eq!(a.projects["a/x"].reviews, 2);
+        assert_eq!(a.projects["a/x"].total(), 12);
+        assert_eq!(a.projects["c/z"].prs, 4);
+        assert_eq!(a.commits_per_day[&d("2026-03-02")], 14);
+        assert!(!a.truncated);
     }
 
     #[test]

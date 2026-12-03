@@ -18,6 +18,7 @@ Examples:
   devstats Montimage montimage-projects --format json | jq '.contributors[0]'
   devstats --user luongnv89
   devstats --user luongnv89 --year 2026 --html card.html
+  devstats --user luongnv89 --full
   devstats Montimage --format tsv --top 0 > contributors.tsv
 
 Token: --token > GITHUB_TOKEN > GH_TOKEN > `gh auth token` (github.com only).
@@ -49,6 +50,10 @@ pub struct Cli {
     #[arg(short, long, value_name = "LOGIN",
           conflicts_with_all = ["orgs", "per_org", "pr_weeks", "sort", "top", "include_bots"])]
     pub user: Option<String>,
+
+    /// With --user: show every stat (and write the full HTML card) instead of the shareable summary
+    #[arg(long)]
+    pub full: bool,
 
     /// Also write a self-contained HTML report [default: devstats-report.html]. Put it after the TARGETs, or use --html=PATH
     #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "devstats-report.html")]

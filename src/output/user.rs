@@ -17,6 +17,10 @@ use crate::style::{round_half_up, sanitize, truncate, width, Mode};
 use crate::user::UserReport;
 
 const TEMPLATE: &str = include_str!("../../assets/user.html");
+const SUMMARY_TEMPLATE: &str = include_str!("../../assets/user-summary.html");
+/// Width of the summary card: fixed, so a screenshot looks the same in any terminal
+/// and still fits a phone.
+pub const SUMMARY_WIDTH: usize = 50;
 const PLACEHOLDER: &str = "__DEVSTATS_DATA__";
 /// Languages drawn in the bar and legend; the rest are merged into "other".
 const BAR_LANGUAGES: usize = 5;
@@ -62,12 +66,14 @@ pub fn tsv(r: &UserReport) -> String {
     out
 }
 
-pub fn html(r: &UserReport) -> String {
-    TEMPLATE.replacen(PLACEHOLDER, &embed_json(r), 1)
+/// The HTML card: the shareable summary, or every stat with `full`.
+pub fn html(r: &UserReport, full: bool) -> String {
+    let template = if full { TEMPLATE } else { SUMMARY_TEMPLATE };
+    template.replacen(PLACEHOLDER, &embed_json(r), 1)
 }
 
-pub fn write_html(r: &UserReport, path: &Path) -> Result<()> {
-    std::fs::write(path, html(r)).map_err(|e| {
+pub fn write_html(r: &UserReport, path: &Path, full: bool) -> Result<()> {
+    std::fs::write(path, html(r, full)).map_err(|e| {
         AppError::runtime(format!(
             "cannot write the HTML report to {}: {e}",
             path.display()
@@ -101,6 +107,205 @@ pub fn range_label(r: &UserReport, mode: &Mode) -> String {
         (None, Some(label)) => format!("{label} ({dates})"),
         _ => dates,
     }
+}
+
+/// The shareable summary card: the numbers that matter, sized for one screenshot.
+/// A [`SUMMARY_WIDTH`]-cell box, or borderless at the terminal's width when it is
+/// narrower.
+pub fn summary(r: &UserReport, mode: &Mode) -> String {
+    let boxed_card = mode.width >= SUMMARY_WIDTH;
+    let w = if boxed_card {
+        SUMMARY_WIDTH
+    } else {
+        mode.width
+    };
+    // Content width: inside the box with a 2-cell margin, or the full width less 1.
+    let cw = if boxed_card { w - 4 - 2 } else { w - 1 };
+    let margin = if boxed_card { 2 } else { 1 };
+    let t = &r.totals;
+    let h = &r.highlights;
+    let mut lines: Vec<Line> = vec![Line::new()];
+
+    // Who, then the headline: commits and the period they cover,
+    // "8,057 commits · Jan 1 → Dec 3, 2026".
+    let login = format!("@{}", sanitize(&r.user.login, false));
+    lines.push(Line::of(
+        mode,
+        Role::Lead,
+        &truncate(&login, cw, mode.unicode()),
+    ));
+    if let Some(name) = &r.user.name {
+        lines.push(clip(mode, Role::Dim, name, cw));
+    }
+    lines.push(Line::new());
+    let (days, unit, dates) = period(r, mode);
+    let mut span = Line::of(mode, Role::Series(0), &thousands(t.commits));
+    span.push(
+        mode,
+        Role::Title,
+        if t.commits == 1 {
+            " commit"
+        } else {
+            " commits"
+        },
+    );
+    let rest = format!("{}{dates}", sep(mode));
+    if span.width + width(&rest) <= cw {
+        span.push(mode, Role::Dim, &rest);
+        lines.push(span);
+    } else {
+        lines.push(span);
+        lines.push(clip(mode, Role::Dim, &dates, cw));
+    }
+    lines.push(Line::new());
+
+    // The numbers: right-aligned in one column, each in its own color.
+    let peak = h.most_commits_day.as_ref();
+    let stats: Vec<(String, String, u8)> = vec![
+        (days, unit, 0),
+        (thousands(t.prs), "pull requests".into(), 1),
+        (
+            thousands(t.projects as u64),
+            "projects contributed to".into(),
+            2,
+        ),
+        (thousands(t.repos_created as u64), "new projects".into(), 3),
+        (
+            h.best_weekday
+                .as_ref()
+                .map_or("-".into(), |w| w.day.to_string()),
+            "most active day".into(),
+            4,
+        ),
+        (
+            peak.map_or("-".into(), |d| thousands(d.count)),
+            match peak.and_then(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok()) {
+                Some(day) => format!("commits on {}", day.format("%b %-d")),
+                None => "most commits in a day".into(),
+            },
+            0,
+        ),
+    ];
+    let vw = stats
+        .iter()
+        .map(|(v, _, _)| width(v))
+        .max()
+        .unwrap_or(0)
+        .max(6);
+    for (i, (value, label, color)) in stats.iter().enumerate() {
+        let mut l = Line::new();
+        l.pad(vw - width(value));
+        let role = if i == 5 {
+            Role::Lead
+        } else {
+            Role::Series(*color)
+        };
+        l.push(mode, role, value).pad(3);
+        let label = if i == 5 && peak.is_some() {
+            format!("{label} (best day)")
+        } else {
+            label.clone()
+        };
+        l.append(&clip(mode, Role::Text, &label, cw.saturating_sub(vw + 3)));
+        lines.push(l);
+    }
+
+    // Top 3 projects by contributions.
+    if !r.top_projects.is_empty() {
+        lines.push(Line::new());
+        let mut title = Line::of(mode, Role::Title, "top projects");
+        let unit = "contributions";
+        title.pad(cw.saturating_sub(title.width + width(unit)));
+        title.push(mode, Role::Dim, unit);
+        lines.push(title);
+        let top: Vec<_> = r.top_projects.iter().take(3).collect();
+        let nw = top
+            .iter()
+            .map(|p| width(&thousands(p.contributions)))
+            .max()
+            .unwrap_or(1);
+        for (i, p) in top.iter().enumerate() {
+            let mut l = Line::of(mode, Role::Dim, &format!("{}  ", i + 1));
+            let room = cw.saturating_sub(l.width + nw + 2);
+            let name = truncate(&sanitize(&p.name, false), room, mode.unicode());
+            let (owner, repo) = name.split_once('/').unwrap_or(("", &name));
+            if !owner.is_empty() {
+                l.push(mode, Role::Dim, &format!("{owner}/"));
+            }
+            l.push(mode, Role::Title, repo);
+            let count = thousands(p.contributions);
+            l.pad(cw.saturating_sub(l.width + width(&count)));
+            l.push(mode, Role::Text, &count);
+            lines.push(l);
+        }
+    }
+
+    lines.push(Line::new());
+    let link = match r.user.html_url.trim_start_matches("https://") {
+        "" => format!("github.com/{}", r.user.login),
+        url => url.to_string(),
+    };
+    lines.push(clip(mode, Role::Accent, &link, cw));
+    if boxed_card {
+        lines.push(Line::new());
+    }
+
+    let indented: Vec<Line> = lines
+        .into_iter()
+        .map(|l| {
+            let mut m = Line::new();
+            if l.width > 0 {
+                m.pad(margin);
+            }
+            m.append(&l);
+            m
+        })
+        .collect();
+    let date = &r.generated_at[..10.min(r.generated_at.len())];
+    if boxed_card {
+        boxed(mode, "devstats", &indented, date, w, BORDER)
+    } else {
+        let mut out = heading(mode, "devstats", w);
+        for l in &indented {
+            out.push_str(&l.text);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// The period's length and dates: ("337", "days", "Jan 1 → Dec 3, 2026").
+/// Two years or more read as years, with the day count in the unit:
+/// ("13.9", "years (5,070 days)", "Jan 16, 2013 → Dec 3, 2026").
+pub fn period(r: &UserReport, mode: &Mode) -> (String, String, String) {
+    let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+    let days = r.range.days.max(1) as u64;
+    let (value, unit) = if days >= 730 {
+        (
+            format!("{:.1}", days as f64 / 365.25),
+            format!("years ({} days)", thousands(days)),
+        )
+    } else {
+        (
+            thousands(days),
+            if days == 1 { "day" } else { "days" }.into(),
+        )
+    };
+    let (Some(a), Some(b)) = (parse(&r.range.since), parse(&r.range.until)) else {
+        return (value, unit, range_label(r, mode));
+    };
+    let to = arrow(mode);
+    let dates = if a.year() == b.year() {
+        format!(
+            "{}{to}{}, {}",
+            a.format("%b %-d"),
+            b.format("%b %-d"),
+            b.year()
+        )
+    } else {
+        format!("{}{to}{}", a.format("%b %-d, %Y"), b.format("%b %-d, %Y"))
+    };
+    (value, unit, dates)
 }
 
 /// The styled card: one box per section, all the same width. Below
@@ -865,6 +1070,30 @@ mod tests {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
     }
 
+    fn activity() -> crate::github::user::RepoActivity {
+        use crate::github::user::{ProjectCounts, RepoActivity};
+        let mut a = RepoActivity::default();
+        for (name, commits, prs) in [
+            ("octo/rocket", 900, 40),
+            ("bigcorp/a-really-long-repository-name-for-layout", 300, 12),
+            ("friends/site", 120, 3),
+            ("octo/dotfiles", 20, 0),
+        ] {
+            a.projects.insert(
+                name.into(),
+                ProjectCounts {
+                    url: format!("https://github.com/{name}"),
+                    commits,
+                    prs,
+                    ..ProjectCounts::default()
+                },
+            );
+        }
+        a.commits_per_day.insert(d("2026-08-21"), 152);
+        a.commits_per_day.insert(d("2026-08-22"), 92);
+        a
+    }
+
     fn report() -> UserReport {
         let days: Vec<(NaiveDate, u64)> = (0..365)
             .map(|i| (d("2026-01-01") + Duration::days(i), (i % 9) as u64))
@@ -917,6 +1146,7 @@ mod tests {
                     ("Makefile".into(), 10),
                 ],
             ],
+            activity: activity(),
         };
         let mut r = build(
             &data,
@@ -1088,11 +1318,92 @@ mod tests {
 
     #[test]
     fn html_embeds_the_report_once() {
-        assert_eq!(TEMPLATE.matches(PLACEHOLDER).count(), 1);
-        assert!(!TEMPLATE.contains("<script src"));
-        let page = html(&report());
-        assert!(!page.contains(PLACEHOLDER));
-        assert!(page.contains("\"login\":\"octo\""));
+        for (template, full) in [(SUMMARY_TEMPLATE, false), (TEMPLATE, true)] {
+            assert_eq!(template.matches(PLACEHOLDER).count(), 1);
+            assert!(!template.contains("<script src"));
+            assert!(!template.contains("<link rel=\"stylesheet\""));
+            let page = html(&report(), full);
+            assert!(!page.contains(PLACEHOLDER));
+            assert!(page.contains("\"login\":\"octo\""));
+        }
+        assert!(html(&report(), false).contains("aspect-ratio: 4 / 5"));
+    }
+
+    #[test]
+    fn summary_card_has_the_six_numbers_and_top_three() {
+        let r = report();
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
+        let out = summary(&r, &m);
+        for want in [
+            "@octo",
+            "725 commits · Jan 1 → Dec 31, 2026",
+            "365   days",
+            "pull requests",
+            "4   projects contributed to",
+            "new projects",
+            "most active day",
+            "152   commits on Aug 21 (best day)",
+            "top projects",
+            "1  octo/rocket",
+            "940",
+            "github.com/",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        assert!(!out.contains("dotfiles"), "only the top 3 projects");
+        // One fixed width, whatever the terminal: the same screenshot everywhere.
+        for line in out.lines() {
+            assert_eq!(width(line), SUMMARY_WIDTH, "{line}");
+        }
+        assert!(out.lines().count() <= 24, "fits one screen:\n{out}");
+    }
+
+    #[test]
+    fn period_reads_as_days_then_years() {
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 80);
+        let with = |since: &str, until: &str| {
+            let mut r = report();
+            r.range.since = since.into();
+            r.range.until = until.into();
+            r.range.days = (d(until) - d(since)).num_days() + 1;
+            period(&r, &m)
+        };
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(
+            with("2026-01-01", "2026-12-03"),
+            s("337", "days", "Jan 1 → Dec 3, 2026")
+        );
+        assert_eq!(
+            with("2025-12-03", "2026-12-03"),
+            s("366", "days", "Dec 3, 2025 → Dec 3, 2026")
+        );
+        assert_eq!(
+            with("2013-01-16", "2026-12-03"),
+            s("13.9", "years (5,070 days)", "Jan 16, 2013 → Dec 3, 2026")
+        );
+        let one = with("2026-12-03", "2026-12-03");
+        assert_eq!((one.0.as_str(), one.1.as_str()), ("1", "day"));
+        let ascii = Mode::styled(Tier::None, Glyphs::Ascii, 80);
+        assert_eq!(period(&report(), &ascii).2, "Jan 1 to Dec 31, 2026");
+    }
+
+    #[test]
+    fn summary_card_on_a_phone_is_borderless_and_fits() {
+        let r = report();
+        for w in [40, 49] {
+            let m = Mode::styled(Tier::TrueColor, Glyphs::Unicode, w);
+            let out = summary(&r, &m);
+            assert!(!out.contains('│'), "{out}");
+            for line in out.lines() {
+                assert!(width(&strip(line)) <= w, "{w}: {line}");
+            }
+            assert!(
+                out.contains("a-really-long"),
+                "long names are cut, not dropped"
+            );
+        }
+        let ascii = summary(&r, &Mode::styled(Tier::None, Glyphs::Ascii, 80));
+        assert!(ascii.chars().all(|c| (c as u32) < 0x80), "{ascii}");
     }
 
     #[test]

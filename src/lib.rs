@@ -136,6 +136,10 @@ impl DateRange {
 }
 
 fn execute(cli: &Cli, ui: Arc<Reporter>, out_mode: Mode) -> Result<()> {
+    if cli.full && cli.user.is_none() {
+        return Err(AppError::usage("--full works only with --user")
+            .hint("profile a user with: devstats --user LOGIN --full"));
+    }
     let today = Utc::now().date_naive();
     let range = DateRange::resolve(cli, today)?;
     if let Some(user) = &cli.user {
@@ -268,11 +272,12 @@ fn execute_user(
     let report = user::build(&data, &opts);
     let text = match cli.format {
         Format::Json => output::user::json(&report),
-        Format::Table if out_mode.styled => output::user::table(&report, &out_mode),
+        Format::Table if out_mode.styled && cli.full => output::user::table(&report, &out_mode),
+        Format::Table if out_mode.styled => output::user::summary(&report, &out_mode),
         _ => output::user::tsv(&report),
     };
     if let Some(path) = &cli.html {
-        output::user::write_html(&report, path)?;
+        output::user::write_html(&report, path, cli.full)?;
         ui.info(&format!("wrote {}", path.display()));
     }
     write_stdout(&text)
@@ -305,9 +310,11 @@ fn collect_user(
         &login,
         "reading contributions, pull requests and repositories",
     );
-    let (calendar, search, repos) = std::thread::scope(|s| {
+    let (calendar, search, activity, repos) = std::thread::scope(|s| {
         let cal = s.spawn(|| github::user::calendar(client, &login, since, until));
         let srch = s.spawn(|| github::user::search_counts(client, &login, since, until));
+        let act = s
+            .spawn(|| github::user::repo_activity(client, &login, since, until, cli.jobs as usize));
         let repos = github::user::owned_repos(client, &login).and_then(|all| {
             let repos: Vec<_> = all
                 .into_iter()
@@ -322,6 +329,7 @@ fn collect_user(
         (
             cal.join().unwrap_or_else(|_| Err(crashed())),
             srch.join().unwrap_or_else(|_| Err(crashed())),
+            act.join().unwrap_or_else(|_| Err(crashed())),
             repos,
         )
     });
@@ -331,6 +339,7 @@ fn collect_user(
             profile,
             calendar: calendar?,
             search: search?,
+            activity: activity?,
             repos,
             languages,
         },

@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="devstats">
+<title>devstats · summary card</title>
+<style>
+/*
+ * devstats summary card: "the command and its output". The card reads like a
+ * terminal printout of `devstats --user LOGIN`, set as a poster in a 4:5 frame
+ * (the shape social feeds show uncropped).
+ *
+ * Palette: the devstats report's four colors, dark mode (assets/report.html).
+ * Green marks only the caret and the counted period on the timeline; it is never
+ * a fill behind text. Measured contrast on black: white 21:1, muted (white at 66%)
+ * about 8:1, green 9.2:1. Gray #6B7280 (4.3:1) is used only for rules and the
+ * timeline track, never for text.
+ *
+ * Type: one monospace family, like the CLI, in two weights (400, 600). No web
+ * fonts: the file must work offline. Hierarchy comes from size alone.
+ *
+ * Every size is in cqw (percent of the card's width), so the card scales like an
+ * image and always fits one screen: a screenshot of the page is the post.
+ */
+:root {
+  --color-bg: #000000;
+  --color-text: #ffffff;
+  --color-muted: rgba(255, 255, 255, .66);
+  --color-line: rgba(107, 114, 128, .55);
+  --color-track: #6b7280;
+  --color-accent: #22c55e;
+  --font: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Iosevka", Menlo, Consolas, "Liberation Mono", monospace;
+  --radius: 1.2cqw;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--color-bg); color: var(--color-text); font-family: var(--font); }
+body { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; gap: 12px; }
+/* As large as fits the screen, never cropped: the width is capped by the height too. */
+/* The frame is the size container: cqw inside the card (padding and radius included)
+   is a percent of the card's width. A container's own cqw would not be. */
+.frame { container-type: inline-size; width: min(100%, calc((100vh - 64px) * 0.8), 640px); }
+.card {
+  width: 100%; aspect-ratio: 4 / 5; overflow: hidden;
+  border: 1px solid var(--color-line); border-radius: var(--radius);
+  padding: 6cqw 7cqw 5.5cqw; display: flex; flex-direction: column;
+}
+/* Vertical budget, in cqw of a 125cqw-tall card: padding 11.5, prompt 4, who 13,
+   period 27, stats 41, projects 20, footer 6.5 = 123. Nothing may shrink: a section
+   that does not fit must show, not collapse to nothing. */
+.card > * { flex-shrink: 0; }
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: .3em; }
+a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; border-radius: 2px; }
+
+/* The prompt: the command that produced the card. The caret is the one green mark here. */
+.prompt { font-size: 2.9cqw; line-height: 1.35; color: var(--color-muted); white-space: nowrap; display: flex; align-items: center; min-width: 0; }
+.prompt .cmd { color: var(--color-text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.prompt .caret { flex: none; width: .62em; height: 1.2em; margin-left: .35em; background: var(--color-accent); }
+
+.who { display: flex; align-items: center; gap: 3cqw; margin-top: 4cqw; }
+.avatar {
+  flex: none; width: 9cqw; height: 9cqw; border-radius: var(--radius); overflow: hidden;
+  border: 1px solid var(--color-line); display: grid; place-items: center;
+  font-size: 3.6cqw; font-weight: 600;
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.who .text { min-width: 0; }
+.name { font-size: 4.2cqw; font-weight: 600; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.login { font-size: 3cqw; color: var(--color-muted); margin-top: .5cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* The headline: commits, the number that matters most, as the largest type on the
+   card; the dates and timeline under it say what period it covers. */
+.period { margin-top: 4cqw; }
+.hero { font-size: 10.5cqw; font-weight: 600; line-height: .95; letter-spacing: -0.04em; white-space: nowrap; overflow: hidden; }
+.dates { font-size: 3.3cqw; line-height: 1.2; color: var(--color-muted); margin-top: 1.2cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Timeline: the calendar years touched (gray track, month ticks); green = the days counted. */
+.timeline { position: relative; height: 2.6cqw; margin-top: 2.4cqw; }
+.timeline .track { position: absolute; left: 0; right: 0; top: 1.15cqw; height: .3cqw; background: var(--color-track); }
+.timeline .tick { position: absolute; top: .6cqw; width: .3cqw; height: 1.4cqw; background: var(--color-track); }
+.timeline .span { position: absolute; top: .8cqw; height: 1cqw; background: var(--color-accent); }
+.axis { display: flex; justify-content: space-between; font-size: 2.5cqw; line-height: 1.2; color: var(--color-muted); margin-top: .6cqw; }
+
+/* The numbers: three columns by two rows, divided by 1 px rules, no boxes. Labels
+   get two lines of room so "commits on Fri, Aug 21" never pushes a row taller. */
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 4cqw; margin-top: 3.5cqw; }
+.stat { border-top: 1px solid var(--color-line); padding: 2cqw 0 2.2cqw; min-width: 0; }
+.stat .n { font-size: 7.4cqw; font-weight: 600; line-height: 1; letter-spacing: -0.03em; white-space: nowrap; overflow: hidden; }
+/* Labels break where the text says (\n), never mid-phrase. */
+.stat .l { font-size: 2.6cqw; line-height: 1.2; height: 2.4em; color: var(--color-muted); margin-top: 1cqw; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+
+.projects { border-top: 1px solid var(--color-line); padding-top: 2cqw; }
+.projects .head { display: flex; justify-content: space-between; font-size: 2.6cqw; line-height: 1.2; color: var(--color-muted); margin-bottom: .8cqw; }
+.projects ol { list-style: none; margin: 0; padding: 0; }
+.projects li { display: grid; grid-template-columns: 3.6cqw minmax(0, 1fr) auto; gap: 1.6cqw; align-items: baseline; font-size: 3.2cqw; line-height: 1.5; }
+.projects .rank, .projects .owner { color: var(--color-muted); }
+.projects .repo { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.projects .repo b, .projects .count { font-weight: 600; }
+
+.foot { margin-top: auto; padding-top: 2.5cqw; display: flex; justify-content: space-between; align-items: center; gap: 4cqw; font-size: 3cqw; line-height: 1.2; }
+.foot .link { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 1.4cqw; color: var(--color-muted); white-space: nowrap; }
+.brand svg { width: 4cqw; height: 4cqw; display: block; }
+
+.below { width: min(100%, 640px); color: var(--color-muted); font-size: 12px; line-height: 1.6; text-align: center; }
+.below p { margin: 4px 0; }
+.below details { text-align: left; }
+.below summary { cursor: pointer; text-align: center; }
+.below summary:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; }
+@media print { .below { display: none; } }
+</style>
+</head>
+<body>
+<div class="frame"><main class="card" id="card"></main></div>
+<section class="below" id="below"></section>
+<script type="application/json" id="devstats-data">__DEVSTATS_DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var data = JSON.parse(document.getElementById("devstats-data").textContent);
+  var u = data.user, t = data.totals, h = data.highlights, r = data.range;
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var DAY = 86400000;
+
+  function el(tag, attrs) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === "class") n.className = attrs[k];
+      else if (k === "text") n.textContent = attrs[k];
+      else if (k === "style") n.style.cssText = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c == null || c === false) continue;
+      n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    }
+    return n;
+  }
+  function fmt(n) { return Number(n || 0).toLocaleString("en-US"); }
+  function compact(n) {
+    n = Number(n || 0);
+    if (n < 100000) return fmt(n);
+    if (n < 999950) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+    return (n / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M";
+  }
+  function day(s) { return new Date(s + "T00:00:00Z"); }
+  function safeUrl(s) { return /^https:\/\//.test(s || "") ? s : null; }
+
+  var since = day(r.since), until = day(r.until);
+  var days = Math.round((until - since) / DAY) + 1;
+  var sameYear = since.getUTCFullYear() === until.getUTCFullYear();
+  function md(d) { return MONTHS[d.getUTCMonth()] + " " + d.getUTCDate(); }
+
+  var card = document.getElementById("card");
+  document.title = "@" + u.login + " · devstats";
+
+  // The command that produced these numbers, as the user would type it.
+  var flag = r.year ? "--year " + r.year : r.period ? "--period " + r.period : "--since " + r.since + " --until " + r.until;
+  card.appendChild(el("div", { class: "prompt", "aria-label": "Command: devstats --user " + u.login + " " + flag },
+    el("span", { "aria-hidden": "true", text: "$\u00a0" }),
+    el("span", { class: "cmd", text: "devstats --user " + u.login + " " + flag }),
+    el("span", { class: "caret", "aria-hidden": "true" })));
+
+  // Who.
+  var initials = (u.name || u.login).split(/\s+/).map(function (w) { return w[0]; }).join("").slice(0, 2).toUpperCase();
+  var av = el("div", { class: "avatar", "aria-hidden": "true" });
+  var src = safeUrl(u.avatar_url);
+  if (src) {
+    var img = el("img", { alt: "", src: src + (src.indexOf("?") < 0 ? "?" : "&") + "s=160" });
+    img.onerror = function () { av.textContent = initials; };
+    av.appendChild(img);
+  } else av.textContent = initials;
+  card.appendChild(el("section", { class: "who" }, av,
+    el("div", { class: "text" },
+      el("div", { class: "name", text: u.name || "@" + u.login }),
+      el("div", { class: "login", text: u.name ? "@" + u.login : "github.com/" + u.login }))));
+
+  // The headline (commits), then the period it covers: the dates and a timeline.
+  var dates = sameYear
+    ? md(since) + " → " + md(until) + ", " + until.getUTCFullYear()
+    : md(since) + ", " + since.getUTCFullYear() + " → " + md(until) + ", " + until.getUTCFullYear();
+  // The axis spans the whole calendar years the period touches, so a partial year
+  // (e.g. Jan 1 → Dec 3) shows its unfinished end, and a 3-month period shows where it sits.
+  var y0 = since.getUTCFullYear(), y1 = until.getUTCFullYear();
+  var a0 = Date.UTC(y0, 0, 1), a1 = Date.UTC(y1 + 1, 0, 1), span = a1 - a0;
+  var pct = function (ms) { return ((ms - a0) / span * 100).toFixed(3) + "%"; };
+  var line = el("div", { class: "timeline", role: "img", "aria-label": "Counted " + dates + " of " + (y0 === y1 ? y0 : y0 + "–" + y1) },
+    el("div", { class: "track" }));
+  var years = y1 - y0 + 1;
+  for (var y = y0; y <= y1; y++) {
+    for (var m = 0; m < 12; m++) {
+      if (y === y0 && m === 0) continue;
+      // Every month boundary for one or two years; only year boundaries beyond that.
+      if (years > 2 && m !== 0) continue;
+      line.appendChild(el("i", { class: "tick", style: "left:" + pct(Date.UTC(y, m, 1)) }));
+    }
+  }
+  line.appendChild(el("i", { class: "span", style: "left:" + pct(since.getTime()) + ";width:" + (((until.getTime() + DAY) - since.getTime()) / span * 100).toFixed(3) + "%" }));
+  var axis = years === 1 ? ["Jan " + y0, "Dec " + y1] : [String(y0), String(y1)];
+  card.appendChild(el("section", { class: "period" },
+    el("div", { class: "hero", text: fmt(t.commits) + (t.commits === 1 ? " commit" : " commits") }),
+    el("div", { class: "dates", text: dates }),
+    line,
+    el("div", { class: "axis", "aria-hidden": "true" }, el("span", { text: axis[0] }), el("span", { text: axis[1] }))));
+
+  // The six numbers.
+  function stat(n, label) { return el("div", { class: "stat" }, el("div", { class: "n", text: n }), el("div", { class: "l", text: label })); }
+  var peak = h.most_commits_day;
+  var peakLabel = "most commits\nin a day";
+  if (peak) {
+    var pd = day(peak.date);
+    peakLabel = "most in a day\n" + pd.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" }) + ", " + md(pd);
+  }
+  var weekday = h.best_weekday;
+  card.appendChild(el("section", { class: "stats", "aria-label": "Stats" },
+    days < 730
+      ? stat(fmt(days), days === 1 ? "day" : "days")
+      : stat((days / 365.25).toFixed(1), "years\n" + fmt(days) + " days"),
+    stat(compact(t.prs), "pull requests"),
+    stat(compact(t.projects), "projects\ncontributed to"),
+    stat(compact(t.repos_created), "new projects"),
+    stat(weekday ? weekday.day : "—", "most active day"),
+    stat(peak ? fmt(peak.count) : "—", peakLabel)));
+
+  // Top 3 projects.
+  var top = (data.top_projects || []).slice(0, 3);
+  if (top.length) {
+    var list = el("ol");
+    top.forEach(function (p, i) {
+      var cut = p.name.indexOf("/");
+      var label = el("span", null, el("span", { class: "owner", text: p.name.slice(0, cut + 1) }), el("b", { text: p.name.slice(cut + 1) }));
+      var href = safeUrl(p.html_url);
+      list.appendChild(el("li", null,
+        el("span", { class: "rank", text: String(i + 1) }),
+        href ? el("a", { class: "repo", href: href, rel: "noopener", title: p.name }, label) : el("span", { class: "repo", title: p.name }, label),
+        el("span", { class: "count", text: compact(p.contributions) })));
+    });
+    card.appendChild(el("section", { class: "projects" },
+      el("div", { class: "head" }, el("span", { text: "top projects" }), el("span", { text: "contributions" })), list));
+  }
+
+  // Footer: the profile link and the devstats mark, drawn in the card's own colors.
+  var profile = safeUrl(u.html_url) || "https://github.com/" + u.login;
+  var brand = el("span", { class: "brand" });
+  brand.innerHTML = '<svg viewBox="0 0 64 64" aria-hidden="true">' +
+    '<path fill="#ffffff" fill-opacity=".16" d="M15.5,8a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,8a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,20a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,20a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,44a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z"/>' +
+    '<path fill="#ffffff" d="M39.5,20a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,32a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,32a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM39.5,32a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,44a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM39.5,44a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,56a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,56a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM39.5,56a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z"/>' +
+    '<path fill="#22c55e" d="M39.5,8a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z"/></svg>';
+  brand.appendChild(document.createTextNode("devstats"));
+  card.appendChild(el("footer", { class: "foot" },
+    el("a", { class: "link", href: profile, rel: "noopener", text: profile.replace(/^https:\/\//, "") }),
+    brand));
+
+  // Shrink a number that would overflow its column (very large counts, long dates).
+  function fit() {
+    Array.prototype.forEach.call(document.querySelectorAll(".hero, .stat .n"), function (b) {
+      b.style.fontSize = "";
+      var size = parseFloat(getComputedStyle(b).fontSize);
+      while (b.scrollWidth > b.clientWidth + 1 && size > 8) { size -= 1; b.style.fontSize = size + "px"; }
+    });
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // Outside the frame, so a screenshot of the card leaves it out.
+  var below = document.getElementById("below");
+  below.appendChild(el("p", { text: "Screenshot the card to share it." }));
+  var details = el("details", null, el("summary", { text: "About these numbers" }));
+  (data.notes || []).forEach(function (n) { details.appendChild(el("p", { text: n })); });
+  details.appendChild(el("p", { text: "Projects count every repository with a commit, pull request, issue or review by @" + u.login + "; new projects are public repositories they created. Generated " + data.generated_at.slice(0, 10) + " by devstats " + data.version + "." }));
+  below.appendChild(details);
+})();
+</script>
+</body>
+</html>

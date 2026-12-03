@@ -55,7 +55,7 @@ API responses are cached for an hour per token, so re-sorting or re-rendering co
 | HTML report | One offline file: KPI tiles, charts, sortable and searchable table, light/dark |
 | Scriptable | `--format json` or `tsv`; plain TSV automatically when stdout is piped |
 | GitHub Enterprise | Point `--api-url` at your server |
-| One user's year | `--user LOGIN`: contributions, streaks, best month and weekday, stars, languages, power level, as a terminal card or an HTML share card |
+| One user's year | `--user LOGIN`: a summary card to screenshot and share (commits, PRs, projects, best day, top 3 projects), or `--full` for streaks, languages, insights and the calendar |
 
 ## Quick start
 
@@ -198,21 +198,36 @@ devstats anthropics --format tsv --top 0 > contributors.tsv
 
 ### One user's year
 
-`--user` profiles one GitHub user instead of ranking contributors, the way
-[devstats.info](https://www.devstats.info) does: contributions and commits, pull requests
-(merged, reviewed), issues (closed), longest and current streak, busiest month, weekday and
-date, stars and forks on their own repositories, languages, top repositories, insights
-(devstats.info's "Prolific Committer", "High Merge Rate", "Rust Specialist" and so on), a
-power level, and a contribution calendar. `--year` picks a calendar year; `--period`, `--since` and `--until`
-work too.
+`--user` profiles one GitHub user instead of ranking contributors. By default it prints a
+summary card made for a screenshot. It leads with commits and the period they cover
+("8,057 commits · Jan 1 → Dec 3, 2026"), then the number of days, pull requests, projects
+contributed to, new projects, most active weekday, most commits in one day, the top 3
+projects, and the GitHub link. It's a fixed 50 columns wide, so it looks the same in any terminal, and borderless on
+a phone. `--year` picks a calendar year; `--period`, `--since` and `--until` work too.
 
 ```bash
 devstats --user luongnv89 --year 2026
 devstats --user https://github.com/luongnv89 --year 2026 --html card.html
-devstats --user luongnv89 --format json | jq '.highlights'
+devstats --user luongnv89 --full
+devstats --user luongnv89 --format json | jq '.top_projects[:3]'
 ```
 
-`--html` writes a self-contained share card. `--format tsv` prints one line: login,
+`--html` writes the same summary as a self-contained 4:5 card (the shape social feeds show
+uncropped), styled as the command and its output: the `devstats` prompt, then commits as the
+headline over a timeline of the period, the numbers and the top projects, in devstats' black, white
+and green. It scales to fit any screen, so a screenshot of the page is ready to post.
+
+`--full` shows everything, the way [devstats.info](https://www.devstats.info) does:
+contributions, PRs merged and reviewed, issues closed, longest and current streak, busiest
+month and date, stars and forks, languages, top repositories, insights (devstats.info's
+"Prolific Committer", "High Merge Rate", "Rust Specialist" and so on), a power level, and a
+contribution calendar. With `--html` it writes the full card. `--format json` always
+carries every field.
+
+"Projects contributed to" counts every repository, whoever owns it, with a commit, pull
+request, issue or review by the user; "new projects" counts public repositories they
+created. Both come from GitHub's per-repository contribution lists, read one month at a
+time. `--format tsv` prints one line: login,
 contributions, commits, prs, prs_merged, prs_reviewed, issues, issues_closed, stars, forks,
 repos_created, active_days, longest_streak, current_streak, followers, power, power_level.
 
@@ -286,6 +301,7 @@ given as a whole is counted once. An unknown name prints a warning and the other
 | Option | Default | What it does |
 |---|---|---|
 | `-u, --user LOGIN` | | Profile one GitHub user instead of ranking contributors (see [One user's year](#one-users-year)) |
+| `--full` | off | With `--user`: every stat (and the full HTML card) instead of the summary |
 | `-y, --year YEAR` | | Only count activity in this calendar year |
 | `--html [PATH]` | `devstats-report.html` | Also write the HTML report. Put it after the targets, or use `--html=PATH` |
 | `-f, --format` | `table` | `table`, `json`, or `tsv` on stdout |

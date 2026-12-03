@@ -10,7 +10,7 @@ use chrono::{Datelike, Duration, NaiveDate, Utc};
 use serde::Serialize;
 
 use crate::cli::Period;
-use crate::github::user::{Calendar, OwnedRepo, Profile, SearchCounts};
+use crate::github::user::{Calendar, OwnedRepo, Profile, RepoActivity, SearchCounts};
 
 /// Repositories whose languages are read (the most recently pushed ones).
 pub const LANGUAGE_REPOS: usize = 20;
@@ -36,6 +36,8 @@ pub struct UserReport {
     pub top_repos: Vec<RepoSummary>,
     /// Short achievements and observations, devstats.info's insight rules.
     pub insights: Vec<Insight>,
+    /// Repositories the user contributed to (any owner), most contributions first.
+    pub top_projects: Vec<Project>,
     pub power: Power,
     pub notes: Vec<String>,
 }
@@ -51,6 +53,8 @@ pub struct UserRange {
     pub since: String,
     /// Last day counted.
     pub until: String,
+    /// Days counted, `since` and `until` included.
+    pub days: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -97,6 +101,8 @@ pub struct UserTotals {
     pub repos_owned: usize,
     /// Own repositories created in the range.
     pub repos_created: usize,
+    /// Repositories (any owner) with at least one commit, PR, issue or review by the user.
+    pub projects: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -112,6 +118,8 @@ pub struct Highlights {
     pub best_weekday: Option<WeekdayCount>,
     /// Contributions per weekday, Monday first.
     pub weekdays: Vec<WeekdayCount>,
+    /// The day with the most commits (all repositories together).
+    pub most_commits_day: Option<DayCount>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -174,6 +182,19 @@ pub struct RepoSummary {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Project {
+    /// `owner/name`.
+    pub name: String,
+    pub html_url: String,
+    pub commits: u64,
+    pub prs: u64,
+    pub issues: u64,
+    pub reviews: u64,
+    /// commits + prs + issues + reviews.
+    pub contributions: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Insight {
     /// "achievement" or "notable".
     pub kind: &'static str,
@@ -199,6 +220,7 @@ pub struct UserData {
     pub repos: Vec<OwnedRepo>,
     /// Bytes per language for each repository in `language_repos`.
     pub languages: Vec<Vec<(String, u64)>>,
+    pub activity: RepoActivity,
 }
 
 pub struct Options {
@@ -268,9 +290,12 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
             .iter()
             .filter(|r| r.created.is_some_and(|c| c >= o.since && c <= o.until))
             .count(),
+        projects: data.activity.projects.len(),
     };
     let monthly = monthly(&cal.days, o.since, o.until);
-    let highlights = highlights(&cal.days, &monthly, o);
+    let mut highlights = highlights(&cal.days, &monthly, o);
+    highlights.most_commits_day = most_commits_day(&data.activity);
+    let top_projects = top_projects(&data.activity);
     let mut top: Vec<&OwnedRepo> = data.repos.iter().collect();
     top.sort_by(|a, b| b.stars.cmp(&a.stars).then_with(|| a.name.cmp(&b.name)));
     let top_repos = top
@@ -300,6 +325,9 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         "Stars, forks and languages cover the public repositories the user owns; languages come from those pushed in the range.".into(),
         "Power level uses devstats.info's formula: commits + 5 x PRs + 2 x issues + 10 x repositories created, on a log scale to 100.".into(),
     ];
+    if data.activity.truncated {
+        notes.push("A month had more than 100 repositories with contributions; GitHub lists only 100, so projects and commits per day may be slightly low.".into());
+    }
     if cal.restricted > 0 {
         notes.push(format!(
             "{} of the contributions were to private repositories; GitHub shows them only as a count.",
@@ -316,6 +344,7 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
             period_label: o.period.map(|p| p.label()),
             since: o.since.to_string(),
             until: o.until.to_string(),
+            days: (o.until - o.since).num_days() + 1,
         },
         user: UserProfile {
             login: p.login.clone(),
@@ -339,6 +368,7 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         languages: langs,
         top_repos,
         insights,
+        top_projects,
         power,
         notes,
     }
@@ -520,6 +550,52 @@ pub fn languages(per_repo: &[Vec<(String, u64)>]) -> Vec<Language> {
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
     out.truncate(TOP_LANGUAGES);
     out
+}
+
+/// Projects kept in the report.
+const TOP_PROJECTS: usize = 10;
+
+/// Repositories by contributions (commits, PRs, issues, reviews), then by name.
+pub fn top_projects(a: &RepoActivity) -> Vec<Project> {
+    let mut out: Vec<Project> = a
+        .projects
+        .iter()
+        .map(|(name, p)| Project {
+            name: name.clone(),
+            html_url: if p.url.is_empty() {
+                format!("https://github.com/{name}")
+            } else {
+                p.url.clone()
+            },
+            commits: p.commits,
+            prs: p.prs,
+            issues: p.issues,
+            reviews: p.reviews,
+            contributions: p.total(),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.contributions
+            .cmp(&a.contributions)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out.truncate(TOP_PROJECTS);
+    out
+}
+
+/// The day with the most commits; the earliest wins a tie.
+pub fn most_commits_day(a: &RepoActivity) -> Option<DayCount> {
+    a.commits_per_day
+        .iter()
+        .filter(|(_, c)| **c > 0)
+        .fold(None::<(&NaiveDate, &u64)>, |best, cur| match best {
+            Some((_, b)) if b >= cur.1 => best,
+            _ => Some(cur),
+        })
+        .map(|(d, c)| DayCount {
+            date: d.to_string(),
+            count: *c,
+        })
 }
 
 /// devstats.info's insights: a commit-rate tier (over 100 or over 30 commits a month),
@@ -792,6 +868,31 @@ mod tests {
             capped[0].description,
             "100% of PRs merged - quality contributions!"
         );
+    }
+
+    #[test]
+    fn top_projects_and_most_commits_day() {
+        use crate::github::user::ProjectCounts;
+        let mut a = RepoActivity::default();
+        let counts = |commits, prs| ProjectCounts {
+            commits,
+            prs,
+            ..ProjectCounts::default()
+        };
+        a.projects.insert("me/big".into(), counts(50, 1));
+        a.projects.insert("org/prs".into(), counts(0, 60));
+        a.projects.insert("me/tiny".into(), counts(1, 0));
+        a.commits_per_day.insert(d("2026-03-01"), 9);
+        a.commits_per_day.insert(d("2026-03-05"), 12);
+        a.commits_per_day.insert(d("2026-03-09"), 12);
+        let top = top_projects(&a);
+        let names: Vec<_> = top.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["org/prs", "me/big", "me/tiny"]);
+        assert_eq!(top[1].contributions, 51);
+        assert_eq!(top[0].html_url, "https://github.com/org/prs");
+        let best = most_commits_day(&a).unwrap();
+        assert_eq!((best.date.as_str(), best.count), ("2026-03-05", 12));
+        assert!(most_commits_day(&RepoActivity::default()).is_none());
     }
 
     #[test]

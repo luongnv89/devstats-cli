@@ -71,6 +71,7 @@ expect 2 "after --until"       "--since after --until"  -- acme --since 2026-02-
 expect 2 "cannot be used with" "--user with a target"   -- --user octo acme
 expect 2 "cannot be used with" "--year with --period"   -- acme --year 2025 --period 3m
 expect 2 "needs a GitHub token" "--user without a token" -- --user octo --api-url "$DEAD_API"
+expect 2 "only with --user"    "--full without --user"  -- acme --full --api-url "$DEAD_API"
 
 echo "-- input errors (exit 3)"
 expect 3 "not a GitHub organization" "junk target" -- "not an org" --api-url "$DEAD_API"

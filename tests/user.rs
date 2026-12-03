@@ -59,13 +59,26 @@ fn mock_octo(server: &mut ServerGuard) -> Vec<mockito::Mock> {
         server
             .mock("POST", "/graphql")
             .match_header("authorization", format!("Bearer {TOKEN}").as_str())
-            .match_body(Matcher::PartialJson(
-                json!({"variables": {"login": "octo"}}),
-            ))
+            .match_body(Matcher::AllOf(vec![
+                Matcher::PartialJson(json!({"variables": {"login": "octo"}})),
+                Matcher::Regex("contributionCalendar".into()),
+            ]))
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(calendar.to_string())
             .create(),
+        // Per-repository activity: March has it all, every other month is empty.
+        activity_mock(server, r#""from":"2026-03-01"#, activity_march()),
+        activity_mock(
+            server,
+            r#""from":"2026-(0[124-9]|1[0-2])-01"#,
+            json!({"data": {"user": {"contributionsCollection": {
+                "commitContributionsByRepository": [],
+                "pullRequestContributionsByRepository": [],
+                "issueContributionsByRepository": [],
+                "pullRequestReviewContributionsByRepository": []
+            }}}}),
+        ),
         search(server, r"is%3Amerged|is:merged", 7),
         search(server, r"reviewed-by", 5),
         search(server, r"is%3Aclosed|is:closed", 2),
@@ -95,6 +108,46 @@ fn mock_octo(server: &mut ServerGuard) -> Vec<mockito::Mock> {
             json!({"HTML": 1000}),
         ),
     ]
+}
+
+fn activity_mock(server: &mut ServerGuard, month: &str, body: Value) -> mockito::Mock {
+    server
+        .mock("POST", "/graphql")
+        .match_body(Matcher::AllOf(vec![
+            Matcher::Regex("commitContributionsByRepository".into()),
+            Matcher::Regex(month.into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body.to_string())
+        .create()
+}
+
+/// March 2026: commits to octo/rocket and to friends/lib (11 on Mar 3 across both),
+/// PRs to upstream/big, a review on friends/lib.
+fn activity_march() -> Value {
+    let repo =
+        |name: &str| json!({"nameWithOwner": name, "url": format!("https://github.com/{name}")});
+    let days = |list: &[(&str, u64)]| {
+        json!({
+            "totalCount": list.iter().map(|(_, n)| n).sum::<u64>(),
+            "pageInfo": {"hasNextPage": false},
+            "nodes": list.iter().map(|(d, n)| json!({"occurredAt": format!("{d}T07:00:00Z"), "commitCount": n})).collect::<Vec<_>>()
+        })
+    };
+    json!({"data": {"user": {"contributionsCollection": {
+        "commitContributionsByRepository": [
+            {"repository": repo("octo/rocket"), "contributions": days(&[("2026-03-02", 4), ("2026-03-03", 6)])},
+            {"repository": repo("friends/lib"), "contributions": days(&[("2026-03-03", 5)])}
+        ],
+        "pullRequestContributionsByRepository": [
+            {"repository": repo("upstream/big"), "contributions": {"totalCount": 3}}
+        ],
+        "issueContributionsByRepository": [],
+        "pullRequestReviewContributionsByRepository": [
+            {"repository": repo("friends/lib"), "contributions": {"totalCount": 1}}
+        ]
+    }}}})
 }
 
 fn run(server: &ServerGuard, extra: &[&str]) -> Value {
@@ -158,6 +211,24 @@ fn json_report_has_the_wrapped_stats() {
     );
     assert_eq!(insights[0]["title"], "HTML Specialist");
     assert!(r["power"]["level"].is_string());
+    assert_eq!(t["projects"], 3);
+    assert_eq!(h["most_commits_day"]["date"], "2026-03-03");
+    assert_eq!(h["most_commits_day"]["count"], 11);
+    let top: Vec<_> = r["top_projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["name"].as_str().unwrap(),
+                p["contributions"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        top,
+        [("octo/rocket", 10), ("friends/lib", 6), ("upstream/big", 3)]
+    );
 }
 
 #[test]
@@ -195,18 +266,36 @@ fn table_tsv_and_html_outputs() {
         .stdout(predicate::str::starts_with(
             "octo\t19\t12\t9\t7\t5\t3\t2\t540\t54\t3\t",
         ));
-    let out = devstats()
-        .args(base)
-        .args(["--api-url", &server.url()])
-        .env("FORCE_COLOR", "1")
-        .env("NO_COLOR", "1")
-        .env("COLUMNS", "100")
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let text = String::from_utf8(out).unwrap();
+    let card = |extra: &[&str]| {
+        let out = devstats()
+            .args(base)
+            .args(["--api-url", &server.url()])
+            .args(extra)
+            .env("FORCE_COLOR", "1")
+            .env("NO_COLOR", "1")
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    let summary = card(&[]);
+    for want in [
+        "@octo",
+        "projects contributed to",
+        "commits on Mar 3 (best day)",
+        "1  octo/rocket",
+        "github.com/octo",
+    ] {
+        assert!(summary.contains(want), "missing {want}:\n{summary}");
+    }
+    assert!(
+        !summary.contains("power level"),
+        "the summary is the default"
+    );
+    let text = card(&["--full"]);
     for want in [
         "@octo",
         "highlights",
@@ -228,6 +317,25 @@ fn table_tsv_and_html_outputs() {
     let page = std::fs::read_to_string(&file).unwrap();
     assert!(page.contains("\"login\":\"octo\""));
     assert!(!page.contains("__DEVSTATS_DATA__"));
+    assert!(
+        page.contains("summary card"),
+        "--html writes the summary card by default"
+    );
+    devstats()
+        .args(base)
+        .args([
+            "--api-url",
+            &server.url(),
+            "--format",
+            "json",
+            "--quiet",
+            "--full",
+        ])
+        .arg(format!("--html={}", file.display()))
+        .assert()
+        .success();
+    let page = std::fs::read_to_string(&file).unwrap();
+    assert!(page.contains("user card") && !page.contains("summary card"));
 }
 
 #[test]
@@ -290,6 +398,11 @@ fn user_conflicts_with_org_only_flags_and_year_with_period() {
             .assert()
             .code(2);
     }
+    devstats()
+        .args(["acme", "--full", "--api-url", "http://127.0.0.1:9"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--full works only with --user"));
     devstats()
         .args(["--user", "octo", "--year", "2026", "--period", "3m"])
         .assert()

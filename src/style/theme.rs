@@ -158,6 +158,7 @@ pub fn style(role: Role, tier: Tier) -> Style {
         Role::Series(i) => {
             let i = (i as usize).min(SERIES.len() - 1);
             s.fg_color(rgb(tier, SERIES[i], SERIES16[i]))
+                .effects(Effects::BOLD)
         }
     }
 }
