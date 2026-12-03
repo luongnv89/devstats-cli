@@ -1109,4 +1109,14 @@ mod tests {
         assert!(phone.contains(".r2 > .blue { grid-column: 1 / -1; }"));
         assert!(TEMPLATE.contains("data-short"));
     }
+
+    #[test]
+    fn html_card_refits_text_on_resize() {
+        // The fit pass resets what it changed and runs again when the viewport changes,
+        // so text clipped after a rotation or a narrower window is refit.
+        assert!(TEMPLATE.contains("function fit()"));
+        assert!(TEMPLATE.contains("data-full"));
+        assert!(TEMPLATE.contains("b.style.fontSize = \"\";"));
+        assert!(TEMPLATE.contains("window.addEventListener(\"resize\""));
+    }
 }

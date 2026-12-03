@@ -235,7 +235,10 @@ a { color: inherit; }
   var bestMonth = tile("lavender", "mid", "Best month", null, h.best_month ? h.best_month.name : "—");
   var bestDay = tile("orange", "mid", "Best day", h.best_weekday ? h.best_weekday.day : "—");
   // Short names (Sep, Wed) for when the full name cannot fit even at the smallest size.
-  [bestMonth.lastChild, bestDay.lastChild].forEach(function (n) { n.setAttribute("data-short", n.textContent.slice(0, 3)); });
+  [bestMonth.lastChild, bestDay.lastChild].forEach(function (n) {
+    n.setAttribute("data-full", n.textContent);
+    n.setAttribute("data-short", n.textContent.slice(0, 3));
+  });
   card.appendChild(el("div", { class: "row r2" }, bestMonth, bestDay, stars));
 
   // Row 3: the rest of the activity.
@@ -325,12 +328,21 @@ a { color: inherit; }
     el("span", { text: r.since + " → " + r.until })));
 
   // Fit big numbers and mini labels inside their tiles; fall back to short names last.
-  Array.prototype.forEach.call(document.querySelectorAll(".title, .tile .big, .tile .sub.alone, .mini .label"), function (b) {
-    var size = parseFloat(getComputedStyle(b).fontSize);
-    var floor = b.classList.contains("label") ? 8 : 12;
-    while (b.scrollWidth > b.clientWidth && size > floor) { size -= 1; b.style.fontSize = size + "px"; }
-    if (b.scrollWidth > b.clientWidth && b.hasAttribute("data-short")) b.textContent = b.getAttribute("data-short");
-  });
+  // Each pass starts from the stylesheet size and the full text, so it can grow back too.
+  function fit() {
+    Array.prototype.forEach.call(document.querySelectorAll(".title, .tile .big, .tile .sub.alone, .mini .label"), function (b) {
+      b.style.fontSize = "";
+      if (b.hasAttribute("data-full")) b.textContent = b.getAttribute("data-full");
+      var size = parseFloat(getComputedStyle(b).fontSize);
+      var floor = b.classList.contains("label") ? 8 : 12;
+      while (b.scrollWidth > b.clientWidth && size > floor) { size -= 1; b.style.fontSize = size + "px"; }
+      if (b.scrollWidth > b.clientWidth && b.hasAttribute("data-short")) b.textContent = b.getAttribute("data-short");
+    });
+  }
+  fit();
+  // Refit when the viewport changes (window resized, phone rotated).
+  var refit;
+  window.addEventListener("resize", function () { clearTimeout(refit); refit = setTimeout(fit, 100); });
 
   var notes = document.getElementById("notes");
   (data.notes || []).forEach(function (n) { notes.appendChild(el("p", { text: n })); });
