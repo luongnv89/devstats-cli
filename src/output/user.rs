@@ -129,7 +129,11 @@ pub fn table(r: &UserReport, mode: &Mode) -> String {
         sections.push((
             "languages".into(),
             language_lines(r, mode, inner),
-            "by bytes of code in repositories pushed in the range".into(),
+            if mode.width >= 70 {
+                "by bytes of code in repositories pushed in the range".into()
+            } else {
+                "by bytes of code".into()
+            },
         ));
     }
     sections.push((
@@ -225,11 +229,13 @@ fn profile_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
     );
     lines.push(head);
     if let Some(bio) = &u.bio {
-        lines.push(clip(
+        lines.extend(wrapped(
             mode,
             Role::Text,
             &bio.replace(['\n', '\r'], " "),
+            0,
             inner,
+            3,
         ));
     }
     let mut facts: Vec<String> = [&u.company, &u.location]
@@ -241,7 +247,14 @@ fn profile_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
         facts.push(format!("joined {joined}"));
     }
     if !facts.is_empty() {
-        lines.push(clip(mode, Role::Dim, &facts.join(sep(mode)), inner));
+        lines.extend(wrapped(
+            mode,
+            Role::Dim,
+            &facts.join(sep(mode)),
+            0,
+            inner,
+            2,
+        ));
     }
     lines.extend(pack(
         vec![
@@ -256,22 +269,82 @@ fn profile_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
 
 /// One highlights row: `label  value  detail`, values padded to `vw` cells so the
 /// details line up, the detail cut to what is left of `inner`.
-fn highlight(mode: &Mode, row: &Row, vw: usize, inner: usize) -> Line {
+///
+/// A detail too long for the row moves to the lines below it, wrapped, indented under
+/// the values (or by two cells on a very narrow terminal), so nothing is cut off.
+fn highlight(mode: &Mode, row: &Row, vw: usize, inner: usize) -> Vec<Line> {
     let mut l = Line::of(mode, Role::Dim, row.label);
     l.pad(LABEL.saturating_sub(width(row.label)));
     l.push(mode, row.role, &row.value);
+    if row.detail.width == 0 {
+        return vec![l];
+    }
     let room = inner.saturating_sub(LABEL + vw + 2);
-    if row.detail.width > 0 && room >= 4 {
+    if row.detail.width <= room {
         l.pad(LABEL + vw + 2 - l.width);
-        if row.detail.width <= room {
-            l.append(&row.detail);
+        l.append(&row.detail);
+        return vec![l];
+    }
+    let indent = if inner >= LABEL + 30 { LABEL } else { 2 };
+    let mut out = vec![l];
+    if row.detail.width + indent <= inner {
+        let mut next = Line::new();
+        next.pad(indent).append(&row.detail);
+        out.push(next);
+    } else {
+        out.extend(wrapped(
+            mode,
+            Role::Dim,
+            &strip(&row.detail.text),
+            indent,
+            inner,
+            4,
+        ));
+    }
+    out
+}
+
+/// `text` word-wrapped into lines of at most `inner` cells, each indented by
+/// `indent`; at most `max_lines`, the last one cut with an ellipsis if needed.
+fn wrapped(
+    mode: &Mode,
+    role: Role,
+    text: &str,
+    indent: usize,
+    inner: usize,
+    max_lines: usize,
+) -> Vec<Line> {
+    let room = inner.saturating_sub(indent).max(8);
+    let mut rows: Vec<String> = vec![String::new()];
+    for word in sanitize(text, false).split_whitespace() {
+        let cur = rows.last_mut().unwrap();
+        // A lone separator stays at the end of its line rather than opening the next.
+        let separator = matches!(word, "·" | "→" | "-");
+        if cur.is_empty() {
+            cur.push_str(word);
+        } else if width(cur) + 1 + width(word) <= room || (separator && width(cur) + 2 <= room) {
+            cur.push(' ');
+            cur.push_str(word);
         } else {
-            // Cut a long detail as plain dim text.
-            let plain = strip(&row.detail.text);
-            l.push(mode, Role::Dim, &truncate(&plain, room, mode.unicode()));
+            rows.push(word.to_string());
         }
     }
-    l
+    let cut = rows.len() > max_lines;
+    rows.truncate(max_lines);
+    if cut {
+        if let Some(last) = rows.last_mut() {
+            last.push_str(mode.g(" …", " ..."));
+        }
+    }
+    rows.iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            let mut l = Line::new();
+            l.pad(indent);
+            l.push(mode, role, &truncate(r, room, mode.unicode()));
+            l
+        })
+        .collect()
 }
 
 struct Row {
@@ -434,7 +507,9 @@ fn highlight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
     ));
 
     let vw = rows.iter().map(|r| width(&r.value)).max().unwrap_or(0);
-    rows.iter().map(|r| highlight(mode, r, vw, inner)).collect()
+    rows.iter()
+        .flat_map(|r| highlight(mode, r, vw, inner))
+        .collect()
 }
 
 fn pct(part: u64, whole: u64) -> i64 {
@@ -543,9 +618,14 @@ fn insight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
         .max()
         .unwrap_or(0)
         .min(inner / 2);
+    // Description beside the title when it fits, else on the lines below it.
+    let beside = r
+        .insights
+        .iter()
+        .all(|i| 2 + tw + 2 + width(&i.description) <= inner);
     r.insights
         .iter()
-        .map(|i| {
+        .flat_map(|i| {
             let role = if i.kind == "achievement" {
                 Role::Lead
             } else {
@@ -553,12 +633,17 @@ fn insight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
             };
             let mut l = Line::of(mode, role, mode.g("★", "*"));
             l.pad(1);
-            let title = clip(mode, Role::Title, &i.title, tw);
-            let pad = tw - title.width;
-            l.append(&title).pad(pad + 2);
-            let room = inner.saturating_sub(l.width);
-            l.append(&clip(mode, Role::Dim, &i.description, room));
-            l
+            if beside {
+                let title = clip(mode, Role::Title, &i.title, tw);
+                let pad = tw - title.width;
+                l.append(&title).pad(pad + 2);
+                l.append(&clip(mode, Role::Dim, &i.description, inner - l.width));
+                return vec![l];
+            }
+            l.append(&clip(mode, Role::Title, &i.title, inner - 2));
+            let mut out = vec![l];
+            out.extend(wrapped(mode, Role::Dim, &i.description, 2, inner, 3));
+            out
         })
         .collect()
 }
@@ -569,7 +654,9 @@ fn power_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
     head.pad(LABEL.saturating_sub(width(p.level)).max(2));
     let cells = inner.saturating_sub(head.width + 5).clamp(5, 30);
     head.append(&meter(mode, p.score as f64, cells));
-    vec![head, clip(mode, Role::Dim, p.description, inner)]
+    let mut out = vec![head];
+    out.extend(wrapped(mode, Role::Dim, p.description, 0, inner, 3));
+    out
 }
 
 /// Weeks (Monday start) spanned by the calendar.
@@ -780,7 +867,7 @@ mod tests {
     #[test]
     fn card_lines_fit_the_terminal_in_every_mode() {
         let r = report();
-        for w in [60, 80, 120] {
+        for w in [40, 50, 60, 80, 120] {
             for (tier, glyphs) in [
                 (Tier::None, Glyphs::Unicode),
                 (Tier::TrueColor, Glyphs::Unicode),
@@ -822,6 +909,27 @@ mod tests {
         let r = report();
         assert!(out.contains(r.power.level));
         assert!(out.contains(r.highlights.best_month.as_ref().unwrap().name));
+    }
+
+    #[test]
+    fn narrow_card_wraps_instead_of_cutting() {
+        let r = report();
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 40);
+        let out = table(&r, &m);
+        for want in ["per month, Jan → Dec", "of contributions"] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        let words: Vec<&str> = r.power.description.split(' ').collect();
+        let tail = words[words.len() - 2..].join(" ");
+        assert!(out.contains(&tail), "power description cut: {out}");
+        // The highlights box cuts nothing at 40 columns.
+        let highlights: String = out
+            .split("highlights")
+            .nth(1)
+            .and_then(|s| s.split("╰").next())
+            .unwrap()
+            .into();
+        assert!(!highlights.contains('…'), "{highlights}");
     }
 
     #[test]

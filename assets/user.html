@@ -47,7 +47,7 @@ body { min-height: 100vh; display: flex; flex-direction: column; align-items: ce
 }
 .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .who { min-width: 0; }
-.title { font: 900 clamp(40px, 11vw, 64px)/0.95 var(--display); letter-spacing: -0.03em; margin: 0 0 12px; }
+.title { font: 900 clamp(30px, 11vw, 64px)/0.95 var(--display); letter-spacing: -0.03em; margin: 0 0 12px; white-space: nowrap; overflow: hidden; }
 .title.small { font-size: clamp(26px, 7vw, 36px); }
 .handle { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 17px; }
 .pill { background: var(--paper); color: var(--ink); border-radius: 999px; padding: 6px 14px; font-size: 15px; white-space: nowrap; }
@@ -135,6 +135,12 @@ a { color: inherit; }
   .r3 { grid-template-columns: repeat(2, 1fr); }
   .tall { min-height: 190px; }
   .langs .name, .power .lvl { font-size: 22px; }
+  .spark { display: none; }
+  .r2 .tile .label { font-size: 11px; letter-spacing: .1em; }
+  .power { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .power .lvl, .power .score { text-align: left; }
+  .foot { flex-wrap: wrap; font-size: 11px; }
+  .foot > span:last-child { white-space: nowrap; }
 }
 @media print { body { background: #fff; } .notes { color: #444; } }
 </style>
@@ -316,7 +322,7 @@ a { color: inherit; }
     el("span", { text: r.since + " → " + r.until })));
 
   // Fit big numbers inside their tiles.
-  Array.prototype.forEach.call(document.querySelectorAll(".tile .big, .tile .sub.alone"), function (b) {
+  Array.prototype.forEach.call(document.querySelectorAll(".title, .tile .big, .tile .sub.alone"), function (b) {
     var size = parseFloat(getComputedStyle(b).fontSize);
     while (b.scrollWidth > b.clientWidth && size > 12) { size -= 1; b.style.fontSize = size + "px"; }
   });
