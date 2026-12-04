@@ -166,10 +166,12 @@ fn execute(cli: &Cli, ui: Arc<Reporter>, out_mode: Mode) -> Result<()> {
         Ok(data)
     })?;
     if data.is_empty() {
-        return Err(
-            AppError::input("none of the given organizations or repositories exist on GitHub")
-                .hint("check the spelling, e.g. https://github.com/Montimage or https://github.com/Montimage/mmt-probe"),
-        );
+        return Err(AppError::input(
+            "none of the given organizations or repositories exist on GitHub",
+        )
+        .hint(
+            "check the spelling, e.g. https://github.com/openai or https://github.com/openai/codex",
+        ));
     }
 
     let opts = aggregate::Options {
