@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="devstats">
+<title>devstats · summary card</title>
+<style>
+/*
+ * devstats summary card: "the command and its output". The card reads like a
+ * terminal printout of `devstats --user LOGIN`, set as a poster in a 4:5 frame
+ * (the shape social feeds show uncropped).
+ *
+ * Palette: the devstats report's four colors, dark mode (assets/report.html).
+ * Green marks only the caret and the contribution calendar (GitHub's green ramp);
+ * it is never a fill behind text. Measured contrast on black: white 21:1, muted (white at 66%)
+ * about 8:1, green 9.2:1. Gray #6B7280 (4.3:1) is used only for rules and the
+ * empty calendar cells, never for text.
+ *
+ * Type: one monospace family, like the CLI, in two weights (400, 600). No web
+ * fonts: the file must work offline. Hierarchy comes from size alone.
+ *
+ * Every size is in cqw (percent of the card's width), so the card scales like an
+ * image and always fits one screen: a screenshot of the page is the post.
+ */
+:root {
+  --color-bg: #000000;
+  --color-text: #ffffff;
+  --color-muted: rgba(255, 255, 255, .66);
+  --color-line: rgba(107, 114, 128, .55);
+  --color-track: #6b7280;
+  --color-accent: #22c55e;
+  /* GitHub's dark-mode contribution ramp; level 0 is a cell with nothing. */
+  --heat-0: #1c2128;
+  --heat-1: #0e4429;
+  --heat-2: #006d32;
+  --heat-3: #26a641;
+  --heat-4: #39d353;
+  --font: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Iosevka", Menlo, Consolas, "Liberation Mono", monospace;
+  --radius: 1.2cqw;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--color-bg); color: var(--color-text); font-family: var(--font); }
+body { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; gap: 12px; }
+/* As large as fits the screen, never cropped: the width is capped by the height too. */
+/* The frame is the size container: cqw inside the card (padding and radius included)
+   is a percent of the card's width. A container's own cqw would not be. */
+.frame { container-type: inline-size; width: min(100%, calc((100vh - 64px) * 0.8), 640px); }
+.card {
+  width: 100%; aspect-ratio: 4 / 5; overflow: hidden;
+  border: 1px solid var(--color-line); border-radius: var(--radius);
+  padding: 5.5cqw 7cqw 5.5cqw; display: flex; flex-direction: column;
+}
+/* Vertical budget, in cqw of a 125cqw-tall card: padding 11, prompt 4, who 10,
+   headline 16, calendar 21, stats 36, projects 18, footer 5.5 = 121.5. Nothing may
+   shrink: a section that does not fit must show, not collapse to nothing. */
+.card > * { flex-shrink: 0; }
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: .3em; }
+a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; border-radius: 2px; }
+
+/* The prompt: the command that produced the card. The caret is the one green mark here. */
+.prompt { font-size: 2.9cqw; line-height: 1.35; color: var(--color-muted); white-space: nowrap; display: flex; align-items: center; min-width: 0; }
+.prompt .cmd { color: var(--color-text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.prompt .caret { flex: none; width: .62em; height: 1.2em; margin-left: .35em; background: var(--color-accent); }
+
+.who { display: flex; align-items: center; gap: 2.6cqw; margin-top: 3cqw; }
+.avatar {
+  flex: none; width: 7cqw; height: 7cqw; border-radius: var(--radius); overflow: hidden;
+  border: 1px solid var(--color-line); display: grid; place-items: center;
+  font-size: 3.6cqw; font-weight: 600;
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.who .text { min-width: 0; }
+.who .link { font-size: 4cqw; font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+
+/* The headline: total contributions, the number GitHub's profile shows, as the
+   largest type on the card; the dates under it say what period it covers. */
+.period { margin-top: 3.5cqw; }
+.hero { font-size: 9cqw; font-weight: 600; line-height: .95; letter-spacing: -0.04em; white-space: nowrap; overflow: hidden; }
+.dates { font-size: 3.2cqw; line-height: 1.2; color: var(--color-muted); margin-top: 1.2cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* The contribution calendar, as on the GitHub profile: one column per week, Monday
+   on top, month names above, the best day ringed in white. */
+.heat { margin-top: 3cqw; }
+.heat .grid { display: grid; gap: .28cqw; grid-auto-flow: column; }
+.heat .grid i { display: block; aspect-ratio: 1; border-radius: .25cqw; background: var(--heat-0); }
+.heat .grid i.l1 { background: var(--heat-1); }
+.heat .grid i.l2 { background: var(--heat-2); }
+.heat .grid i.l3 { background: var(--heat-3); }
+.heat .grid i.l4 { background: var(--heat-4); }
+.heat .grid i.best { box-shadow: 0 0 0 .3cqw var(--color-text); position: relative; z-index: 1; }
+.heat .m, .heat .d { font-size: 2.1cqw; line-height: 1; color: var(--color-muted); white-space: nowrap; }
+.heat .m { align-self: end; padding-bottom: .5cqw; }
+/* A day name is taller than a cell; at zero height it sits centered on its row
+   without making that row taller than the others. */
+.heat .d { align-self: center; height: 0; display: flex; align-items: center; overflow: visible; }
+.heat .key { display: flex; justify-content: space-between; align-items: center; gap: 3cqw; margin-top: 1.4cqw; font-size: 2.3cqw; line-height: 1.2; color: var(--color-muted); white-space: nowrap; }
+.heat .key > span { display: inline-flex; align-items: center; gap: .5cqw; }
+.heat .key i { display: inline-block; width: 1.6cqw; height: 1.6cqw; border-radius: .25cqw; background: var(--heat-0); }
+.heat .key i.l1 { background: var(--heat-1); } .heat .key i.l2 { background: var(--heat-2); }
+.heat .key i.l3 { background: var(--heat-3); } .heat .key i.l4 { background: var(--heat-4); }
+.heat .key i.best { background: var(--heat-4); box-shadow: 0 0 0 .3cqw var(--color-text); margin-right: .6cqw; }
+.heat .key b { color: var(--color-text); font-weight: 600; }
+
+/* The numbers: three columns by two rows, divided by 1 px rules, no boxes. Labels
+   get two lines of room so "commits on Fri, Aug 21" never pushes a row taller. */
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 4cqw; margin-top: 3cqw; }
+.stat { border-top: 1px solid var(--color-line); padding: 1.6cqw 0 1.6cqw; min-width: 0; }
+.stat .n { font-size: 6.2cqw; font-weight: 600; line-height: 1; letter-spacing: -0.03em; white-space: nowrap; overflow: hidden; }
+/* Labels break where the text says (\n), never mid-phrase. */
+.stat .l { font-size: 2.5cqw; line-height: 1.2; height: 2.4em; color: var(--color-muted); margin-top: .8cqw; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+
+.projects { border-top: 1px solid var(--color-line); padding-top: 1.8cqw; }
+.projects .head { display: flex; justify-content: space-between; font-size: 2.6cqw; line-height: 1.2; color: var(--color-muted); margin-bottom: .8cqw; }
+.projects ol { list-style: none; margin: 0; padding: 0; }
+.projects li { display: grid; grid-template-columns: 3.6cqw minmax(0, 1fr) auto; gap: 1.6cqw; align-items: baseline; font-size: 3cqw; line-height: 1.45; }
+.projects .rank, .projects .owner { color: var(--color-muted); }
+.projects .repo { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.projects .repo b, .projects .count { font-weight: 600; }
+
+/* Credit: what made the card and where to get it. */
+.foot { margin-top: auto; padding-top: 2.5cqw; display: flex; justify-content: space-between; align-items: center; gap: 3cqw; font-size: 2.5cqw; line-height: 1.2; color: var(--color-muted); }
+.foot .home { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 1.2cqw; white-space: nowrap; }
+.brand b { color: var(--color-text); font-weight: 600; }
+.brand svg { width: 3.4cqw; height: 3.4cqw; display: block; }
+
+.below { width: min(100%, 640px); color: var(--color-muted); font-size: 12px; line-height: 1.6; text-align: center; }
+.below p { margin: 4px 0; }
+.below details { text-align: left; }
+.below summary { cursor: pointer; text-align: center; }
+.below summary:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; }
+@media print { .below { display: none; } }
+</style>
+</head>
+<body>
+<div class="frame"><main class="card" id="card"></main></div>
+<section class="below" id="below"></section>
+<script type="application/json" id="devstats-data">__DEVSTATS_DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var data = JSON.parse(document.getElementById("devstats-data").textContent);
+  var u = data.user, t = data.totals, h = data.highlights, r = data.range;
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var DAY = 86400000;
+
+  function el(tag, attrs) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === "class") n.className = attrs[k];
+      else if (k === "text") n.textContent = attrs[k];
+      else if (k === "style") n.style.cssText = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c == null || c === false) continue;
+      n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    }
+    return n;
+  }
+  function fmt(n) { return Number(n || 0).toLocaleString("en-US"); }
+  function compact(n) {
+    n = Number(n || 0);
+    if (n < 100000) return fmt(n);
+    if (n < 999950) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+    return (n / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M";
+  }
+  function day(s) { return new Date(s + "T00:00:00Z"); }
+  function safeUrl(s) { return /^https:\/\//.test(s || "") ? s : null; }
+
+  var since = day(r.since), until = day(r.until);
+  var days = Math.round((until - since) / DAY) + 1;
+  var sameYear = since.getUTCFullYear() === until.getUTCFullYear();
+  function md(d) { return MONTHS[d.getUTCMonth()] + " " + d.getUTCDate(); }
+
+  var card = document.getElementById("card");
+  document.title = "@" + u.login + " · devstats";
+
+  // The command that produced these numbers, as the user would type it.
+  var flag = r.year ? "--year " + r.year : r.period ? "--period " + r.period : "--since " + r.since + " --until " + r.until;
+  card.appendChild(el("div", { class: "prompt", "aria-label": "Command: devstats --user " + u.login + " " + flag },
+    el("span", { "aria-hidden": "true", text: "$\u00a0" }),
+    el("span", { class: "cmd", text: "devstats --user " + u.login + " " + flag }),
+    el("span", { class: "caret", "aria-hidden": "true" })));
+
+  // Who: the profile address, in place of a name or handle.
+  var profile = safeUrl(u.html_url) || "https://github.com/" + u.login;
+  var initials = (u.name || u.login).split(/\s+/).map(function (w) { return w[0]; }).join("").slice(0, 2).toUpperCase();
+  var av = el("div", { class: "avatar", "aria-hidden": "true" });
+  var src = safeUrl(u.avatar_url);
+  if (src) {
+    var img = el("img", { alt: "", src: src + (src.indexOf("?") < 0 ? "?" : "&") + "s=160" });
+    img.onerror = function () { av.textContent = initials; };
+    av.appendChild(img);
+  } else av.textContent = initials;
+  card.appendChild(el("section", { class: "who" }, av,
+    el("div", { class: "text" },
+      el("a", { class: "link", href: profile, rel: "noopener", text: profile.replace(/^https:\/\//, "") }))));
+
+  // The headline: total contributions, as the GitHub profile counts them, and the period.
+  var dates = sameYear
+    ? md(since) + " → " + md(until) + ", " + until.getUTCFullYear()
+    : md(since) + ", " + since.getUTCFullYear() + " → " + md(until) + ", " + until.getUTCFullYear();
+  card.appendChild(el("section", { class: "period" },
+    el("div", { class: "hero", text: fmt(t.contributions) + (t.contributions === 1 ? " contribution" : " contributions") }),
+    el("div", { class: "dates", text: dates })));
+
+  // The contribution calendar: weeks start on Monday; at most the latest 53 weeks.
+  var best = h.best_day;
+  var cal = data.calendar || [];
+  if (cal.length) {
+    var levels = {};
+    cal.forEach(function (c) { levels[c.date] = c.level; });
+    var first = day(cal[0].date), last = day(cal[cal.length - 1].date);
+    var monday = function (d) { return new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * DAY); };
+    var start = monday(first);
+    var weeks = Math.floor((last - start) / DAY / 7) + 1;
+    var shown = Math.min(weeks, 53);
+    start = new Date(start.getTime() + (weeks - shown) * 7 * DAY);
+    var cols = Math.max(shown, 30);
+    var grid = el("div", { class: "grid", role: "img", "aria-label": "Contribution calendar, " + dates + (best ? "; best day " + best.date + " with " + fmt(best.count) + " contributions" : ""),
+      style: "grid-template-columns: 4.2cqw repeat(" + cols + ", minmax(0, 1fr)); grid-template-rows: auto repeat(7, auto);" });
+    // Day names in the first column, rows 2-8 (Mon … Sun).
+    ["Mon", "", "Wed", "", "Fri", "", "Sun"].forEach(function (n, i) {
+      grid.appendChild(el("span", { class: "d", text: n, style: "grid-column: 1; grid-row: " + (i + 2) }));
+    });
+    var lastLabel = -9;
+    for (var w = 0; w < shown; w++) {
+      var mon = new Date(start.getTime() + w * 7 * DAY);
+      // A month name above the week holding the 1st (or the first week), never touching the previous one.
+      var firstOfMonth = null;
+      for (var k = 0; k < 7; k++) { var x = new Date(mon.getTime() + k * DAY); if (x.getUTCDate() === 1) firstOfMonth = x; }
+      if ((firstOfMonth || w === 0) && w - lastLabel >= 4 && w + 3 <= shown) {
+        var lab = firstOfMonth || (mon < first ? first : mon);
+        grid.appendChild(el("span", { class: "m", text: MONTHS[lab.getUTCMonth()], style: "grid-column: " + (w + 2) + " / span 3; grid-row: 1" }));
+        lastLabel = w;
+      }
+      for (var dd = 0; dd < 7; dd++) {
+        var dt = new Date(mon.getTime() + dd * DAY), iso = dt.toISOString().slice(0, 10);
+        var lvl = levels[iso];
+        var cls = lvl === undefined ? "pad" : "l" + lvl + (best && iso === best.date ? " best" : "");
+        grid.appendChild(el("i", { class: cls, style: "grid-column: " + (w + 2) + "; grid-row: " + (dd + 2) }));
+      }
+    }
+    var key = el("div", { class: "key", "aria-hidden": "true" },
+      el("span", null, "less", el("i"), el("i", { class: "l1" }), el("i", { class: "l2" }), el("i", { class: "l3" }), el("i", { class: "l4" }), "more" + (weeks > shown ? " · latest 53 weeks" : "")),
+      best ? el("span", null, el("i", { class: "best" }), el("span", null, "best day ", el("b", { text: md(day(best.date)) }), " · " + fmt(best.count))) : null);
+    card.appendChild(el("section", { class: "heat" }, grid, key));
+  }
+
+  // The six numbers.
+  function stat(n, label) { return el("div", { class: "stat" }, el("div", { class: "n", text: n }), el("div", { class: "l", text: label })); }
+  var weekday = h.best_weekday;
+  card.appendChild(el("section", { class: "stats", "aria-label": "Stats" },
+    stat(compact(t.commits), t.private_commits ? "commits\n" + compact(t.private_commits) + " private" : (t.commits === 1 ? "commit" : "commits")),
+    stat(compact(t.prs), "pull requests"),
+    stat(compact(t.repos_created), "new\nrepositories"),
+    stat(compact(t.projects), "projects\ncontributed to"),
+    stat(weekday ? weekday.day : "—", "most active day"),
+    stat(best ? md(day(best.date)) : "—", best ? "best day\n" + fmt(best.count) + " contributions" : "best day")));
+
+  // Top 3 open-source projects.
+  var top = (data.top_projects || []).slice(0, 3);
+  if (top.length) {
+    var list = el("ol");
+    top.forEach(function (p, i) {
+      var cut = p.name.indexOf("/");
+      var label = el("span", null, el("span", { class: "owner", text: p.name.slice(0, cut + 1) }), el("b", { text: p.name.slice(cut + 1) }));
+      var href = safeUrl(p.html_url);
+      list.appendChild(el("li", null,
+        el("span", { class: "rank", text: String(i + 1) }),
+        href ? el("a", { class: "repo", href: href, rel: "noopener", title: p.name }, label) : el("span", { class: "repo", title: p.name }, label),
+        el("span", { class: "count", text: compact(p.contributions) })));
+    });
+    card.appendChild(el("section", { class: "projects" },
+      el("div", { class: "head" }, el("span", { text: "top open-source projects" }), el("span", { text: "contributions" })), list));
+  }
+
+  // Credit: the devstats mark, drawn in the card's own colors, and where to get it.
+  var HOME = "https://github.com/luongnv89/devstats-cli";
+  var brand = el("span", { class: "brand" });
+  brand.innerHTML = '<svg viewBox="0 0 64 64" aria-hidden="true">' +
+    '<path fill="#ffffff" fill-opacity=".16" d="M15.5,8a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,8a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,20a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,20a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,44a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z"/>' +
+    '<path fill="#ffffff" d="M39.5,20a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,32a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,32a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM39.5,32a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,44a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM39.5,44a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM15.5,56a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM27.5,56a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0ZM39.5,56a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z"/>' +
+    '<path fill="#22c55e" d="M39.5,8a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0Z"/></svg>';
+  brand.appendChild(document.createTextNode("made with "));
+  brand.appendChild(el("b", { text: "devstats" }));
+  card.appendChild(el("footer", { class: "foot" },
+    brand,
+    el("a", { class: "home", href: HOME, rel: "noopener", text: HOME.replace(/^https:\/\//, "") })));
+
+  // Shrink a number that would overflow its column (very large counts, long dates).
+  function fit() {
+    Array.prototype.forEach.call(document.querySelectorAll(".hero, .stat .n"), function (b) {
+      b.style.fontSize = "";
+      var size = parseFloat(getComputedStyle(b).fontSize);
+      while (b.scrollWidth > b.clientWidth + 1 && size > 8) { size -= 1; b.style.fontSize = size + "px"; }
+    });
+  }
+  fit();
+  window.addEventListener("resize", fit);
+
+  // Outside the frame, so a screenshot of the card leaves it out.
+  var below = document.getElementById("below");
+  below.appendChild(el("p", { text: "Screenshot the card to share it." }));
+  var details = el("details", null, el("summary", { text: "About these numbers" }));
+  (data.notes || []).forEach(function (n) { details.appendChild(el("p", { text: n })); });
+  details.appendChild(el("p", { text: "Contributions are the total on @" + u.login + "'s GitHub profile. Projects count every repository with a commit, pull request, issue or review by them; new repositories are those they created. Generated " + data.generated_at.slice(0, 10) + " by devstats " + data.version + "." }));
+  below.appendChild(details);
+})();
+</script>
+</body>
+</html>

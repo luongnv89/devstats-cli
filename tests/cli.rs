@@ -16,6 +16,8 @@ fn help_lists_every_option() {
     let help = String::from_utf8(out).unwrap();
     for opt in [
         "--html",
+        "--user",
+        "--year",
         "--format",
         "--sort",
         "--top",

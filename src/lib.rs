@@ -9,13 +9,14 @@ pub mod org;
 pub mod output;
 pub mod style;
 pub mod ui;
+pub mod user;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Format, Period};
@@ -88,20 +89,35 @@ fn help_color() -> clap::ColorChoice {
 pub struct DateRange {
     pub since: Option<NaiveDate>,
     pub until: Option<NaiveDate>,
-    /// The preset in effect; `None` when the range comes from --since/--until.
+    /// The preset in effect; `None` when the range comes from --year or --since/--until.
     pub period: Option<Period>,
+    /// The calendar year given with --year.
+    pub year: Option<i32>,
 }
 
 impl DateRange {
     /// `--period` wins (clap keeps it apart from the date flags); with no flag at
     /// all the default period applies; otherwise the explicit dates are used as given.
     pub fn resolve(cli: &Cli, today: NaiveDate) -> Result<Self> {
+        if let Some(y) = cli.year {
+            if y > today.year() {
+                return Err(AppError::usage(format!("--year {y} is in the future"))
+                    .hint(format!("use {} or earlier", today.year())));
+            }
+            return Ok(DateRange {
+                since: NaiveDate::from_ymd_opt(y, 1, 1),
+                until: NaiveDate::from_ymd_opt(y, 12, 31).map(|d| d.min(today)),
+                period: None,
+                year: Some(y),
+            });
+        }
         if cli.period.is_some() || (cli.since.is_none() && cli.until.is_none()) {
             let period = cli.period.unwrap_or(Period::DEFAULT);
             return Ok(DateRange {
                 since: period.start(today),
                 until: None,
                 period: Some(period),
+                year: None,
             });
         }
         if let (Some(s), Some(u)) = (cli.since, cli.until) {
@@ -114,60 +130,41 @@ impl DateRange {
             since: cli.since,
             until: cli.until,
             period: None,
+            year: None,
         })
     }
 }
 
 fn execute(cli: &Cli, ui: Arc<Reporter>, out_mode: Mode) -> Result<()> {
+    if cli.public_only && cli.user.is_none() {
+        return Err(AppError::usage("--public-only works only with --user")
+            .hint("profile a user with: devstats --user LOGIN --public-only"));
+    }
+    if cli.full && cli.user.is_none() {
+        return Err(AppError::usage("--full works only with --user")
+            .hint("profile a user with: devstats --user LOGIN --full"));
+    }
     let today = Utc::now().date_naive();
     let range = DateRange::resolve(cli, today)?;
+    if let Some(user) = &cli.user {
+        return execute_user(cli, user, ui, out_mode, &range, today);
+    }
     let targets = drop_covered(org::parse_all(&cli.orgs)?, &ui);
 
-    let api = cli
-        .api_url
-        .clone()
-        .or_else(|| {
-            std::env::var("DEVSTATS_API_URL")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| DEFAULT_API.to_string());
-    let token = github::resolve_token(
-        cli.token.as_deref(),
-        api.trim_end_matches('/') == DEFAULT_API,
-    );
-    match &token {
-        Some((_, source)) => ui.debug(&format!("using the token from {source}")),
-        None => ui.warn("no GitHub token found; only public repositories are scanned, and GitHub allows only 60 requests/hour without one (set GITHUB_TOKEN or run `gh auth login`)"),
-    }
-    let client = Client::new(&api, token.map(|(t, _)| t), ui.clone(), !cli.no_cache);
-
-    // Keep the progress line's clock moving during long waits.
-    let running = AtomicBool::new(true);
-    let data = std::thread::scope(|s| {
-        s.spawn(|| {
-            while running.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
-                ui.tick();
+    let client = client(cli, &ui, false)?;
+    let data = with_ticker(&ui, || {
+        let mut data = Vec::new();
+        for t in &targets {
+            let d = match &t.repo {
+                Some(repo) => collect_repo(&client, &t.owner, repo, cli, &range, today)?,
+                None => collect_org(&client, &t.owner, cli, &range, today)?,
+            };
+            if let Some(d) = d {
+                data.push(d);
             }
-        });
-        let result = (|| {
-            let mut data = Vec::new();
-            for t in &targets {
-                let d = match &t.repo {
-                    Some(repo) => collect_repo(&client, &t.owner, repo, cli, &range, today)?,
-                    None => collect_org(&client, &t.owner, cli, &range, today)?,
-                };
-                if let Some(d) = d {
-                    data.push(d);
-                }
-            }
-            Ok::<_, AppError>(data)
-        })();
-        running.store(false, Ordering::SeqCst);
-        result
+        }
+        Ok(data)
     })?;
-    ui.clear();
     if data.is_empty() {
         return Err(
             AppError::input("none of the given organizations or repositories exist on GitHub")
@@ -179,6 +176,7 @@ fn execute(cli: &Cli, ui: Arc<Reporter>, out_mode: Mode) -> Result<()> {
         since: range.since,
         until: range.until,
         period: range.period,
+        year: range.year,
         include_bots: cli.include_bots,
         sort: cli.sort,
         top: cli.top,
@@ -200,6 +198,165 @@ fn execute(cli: &Cli, ui: Arc<Reporter>, out_mode: Mode) -> Result<()> {
         ui.info(&format!("wrote {}", path.display()));
     }
     write_stdout(&text)
+}
+
+/// The API client for this run. `need_token`: fail without one instead of warning.
+fn client(cli: &Cli, ui: &Arc<Reporter>, need_token: bool) -> Result<Client> {
+    let api = cli
+        .api_url
+        .clone()
+        .or_else(|| {
+            std::env::var("DEVSTATS_API_URL")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_API.to_string());
+    let token = github::resolve_token(
+        cli.token.as_deref(),
+        api.trim_end_matches('/') == DEFAULT_API,
+    );
+    match &token {
+        Some((_, source)) => ui.debug(&format!("using the token from {source}")),
+        None if need_token => {
+            return Err(AppError::usage("--user needs a GitHub token")
+                .hint("GitHub serves the contribution calendar only to authenticated requests: set GITHUB_TOKEN, pass --token, or run `gh auth login`"));
+        }
+        None => ui.warn("no GitHub token found; only public repositories are scanned, and GitHub allows only 60 requests/hour without one (set GITHUB_TOKEN or run `gh auth login`)"),
+    }
+    Ok(Client::new(
+        &api,
+        token.map(|(t, _)| t),
+        ui.clone(),
+        !cli.no_cache,
+    ))
+}
+
+/// Run `work` while a ticker keeps the progress line's clock moving, then clear the line.
+fn with_ticker<T>(ui: &Reporter, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let running = AtomicBool::new(true);
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            while running.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(250));
+                ui.tick();
+            }
+        });
+        let result = work();
+        running.store(false, Ordering::SeqCst);
+        result
+    });
+    ui.clear();
+    result
+}
+
+/// `--user`: fetch one user's activity and print their profile report.
+fn execute_user(
+    cli: &Cli,
+    input: &str,
+    ui: Arc<Reporter>,
+    out_mode: Mode,
+    range: &DateRange,
+    today: NaiveDate,
+) -> Result<()> {
+    let login = org::parse_org(input).map_err(|_| {
+        AppError::input(format!(
+            "'{}' is not a GitHub user",
+            style::sanitize(input, false)
+        ))
+        .hint("use a login like luongnv89 or a profile URL like https://github.com/luongnv89")
+    })?;
+    let client = client(cli, &ui, true)?;
+    let data = with_ticker(&ui, || collect_user(&client, &login, cli, range, today))?;
+    let Some((data, opts)) = data else {
+        return Err(
+            AppError::input(format!("'{login}' was not found on GitHub"))
+                .hint("check the spelling of the login"),
+        );
+    };
+    let report = user::build(&data, &opts);
+    let text = match cli.format {
+        Format::Json => output::user::json(&report),
+        Format::Table if out_mode.styled && cli.full => output::user::table(&report, &out_mode),
+        Format::Table if out_mode.styled => output::user::summary(&report, &out_mode),
+        _ => output::user::tsv(&report),
+    };
+    if let Some(path) = &cli.html {
+        output::user::write_html(&report, path, cli.full)?;
+        ui.info(&format!("wrote {}", path.display()));
+    }
+    write_stdout(&text)
+}
+
+/// Fetch everything for one user. `Ok(None)` when the login does not exist.
+fn collect_user(
+    client: &Client,
+    login: &str,
+    cli: &Cli,
+    range: &DateRange,
+    today: NaiveDate,
+) -> Result<Option<(user::UserData, user::Options)>> {
+    client.ui.progress_note(login, "reading the profile");
+    let Some(profile) = github::user::profile(client, login)? else {
+        return Ok(None);
+    };
+    let login = profile.login.clone();
+    let until = range.until.unwrap_or(today).min(today);
+    let joined = profile.created_at.unwrap_or_else(search::epoch);
+    let since = range.since.unwrap_or(joined).max(joined).min(until);
+    let opts = user::Options {
+        since,
+        until,
+        year: range.year,
+        period: range.period,
+        today,
+    };
+    client.ui.progress_note(
+        &login,
+        "reading contributions, pull requests and repositories",
+    );
+    let (calendar, search, activity, repos, private) = std::thread::scope(|s| {
+        let cal = s.spawn(|| github::user::calendar(client, &login, since, until));
+        let private = s.spawn(|| {
+            if cli.public_only {
+                return Ok(None);
+            }
+            github::user::private_commits(client, &login, since, until, cli.jobs as usize)
+        });
+        let srch = s.spawn(|| github::user::search_counts(client, &login, since, until));
+        let act = s
+            .spawn(|| github::user::repo_activity(client, &login, since, until, cli.jobs as usize));
+        let repos = github::user::owned_repos(client, &login).and_then(|all| {
+            let repos: Vec<_> = all
+                .into_iter()
+                .filter(|r| cli.include_forks || !r.fork)
+                .filter(|r| !(cli.exclude_archived && r.archived))
+                .collect();
+            let picked = user::language_repos(&repos, since, until);
+            let langs = github::user::languages(client, &picked, cli.jobs as usize)?;
+            Ok((repos, langs))
+        });
+        let crashed = || AppError::runtime("a worker thread crashed");
+        (
+            cal.join().unwrap_or_else(|_| Err(crashed())),
+            srch.join().unwrap_or_else(|_| Err(crashed())),
+            act.join().unwrap_or_else(|_| Err(crashed())),
+            repos,
+            private.join().unwrap_or_else(|_| Err(crashed())),
+        )
+    });
+    let (repos, languages) = repos?;
+    Ok(Some((
+        user::UserData {
+            profile,
+            calendar: calendar?,
+            search: search?,
+            activity: activity?,
+            repos,
+            languages,
+            private: private?,
+        },
+        opts,
+    )))
 }
 
 /// Fetch everything for one org. `Ok(None)` (after a warning) when it does not exist.

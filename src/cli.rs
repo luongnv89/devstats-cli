@@ -16,11 +16,15 @@ Examples:
   devstats Montimage --period all
   devstats Montimage --since 2025-01-01 --until 2025-06-30
   devstats Montimage montimage-projects --format json | jq '.contributors[0]'
+  devstats --user luongnv89
+  devstats --user luongnv89 --year 2026 --html card.html
+  devstats --user luongnv89 --full
   devstats Montimage --format tsv --top 0 > contributors.tsv
 
 Token: --token > GITHUB_TOKEN > GH_TOKEN > `gh auth token` (github.com only).
 Without a token GitHub allows 60 requests/hour, which is rarely enough, and only
-public repositories are scanned.";
+public repositories are scanned. --user needs a token: GitHub serves the contribution
+calendar only to authenticated requests.";
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -31,13 +35,29 @@ public repositories are scanned.";
 and issues for every contributor in one or more GitHub organizations, users, or single \
 repositories, then prints a ranked table \
 or writes a self-contained HTML report. Private organization repositories are included when \
-the token can read them; without a token only public repositories are scanned.",
+the token can read them; without a token only public repositories are scanned. \
+With --user, profiles one GitHub user instead: contributions, commits, pull requests, \
+reviews, issues, streaks, busiest month and weekday, stars, languages and a contribution \
+calendar.",
     after_help = EXAMPLES
 )]
 pub struct Cli {
     /// Organization or user (https://github.com/Montimage, Montimage), or one repository (https://github.com/Montimage/mmt-probe, Montimage/mmt-probe)
-    #[arg(value_name = "TARGET", required_unless_present = "completions")]
+    #[arg(value_name = "TARGET", required_unless_present_any = ["completions", "user"])]
     pub orgs: Vec<String>,
+
+    /// Profile one GitHub user instead of ranking contributors (luongnv89, https://github.com/luongnv89)
+    #[arg(short, long, value_name = "LOGIN",
+          conflicts_with_all = ["orgs", "per_org", "pr_weeks", "sort", "top", "include_bots"])]
+    pub user: Option<String>,
+
+    /// With --user: show every stat (and write the full HTML card) instead of the shareable summary
+    #[arg(long)]
+    pub full: bool,
+
+    /// With --user: leave private repositories out. By default, when the token is the user's own, their commits in the private repositories it can read are counted too
+    #[arg(long)]
+    pub public_only: bool,
 
     /// Also write a self-contained HTML report [default: devstats-report.html]. Put it after the TARGETs, or use --html=PATH
     #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "devstats-report.html")]
@@ -59,6 +79,11 @@ pub struct Cli {
     #[arg(short, long, value_enum, value_name = "PERIOD", conflicts_with_all = ["since", "until"])]
     pub period: Option<Period>,
 
+    /// Only count activity in this calendar year (e.g. 2026)
+    #[arg(short, long, value_name = "YEAR", conflicts_with_all = ["period", "since", "until"],
+          value_parser = clap::value_parser!(i32).range(2008..=9999))]
+    pub year: Option<i32>,
+
     /// Only count activity on or after this date (YYYY-MM-DD)
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
     pub since: Option<NaiveDate>,
@@ -67,11 +92,11 @@ pub struct Cli {
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
     pub until: Option<NaiveDate>,
 
-    /// Also scan forked repositories
+    /// Also scan forked repositories (with --user: count stars on forks too)
     #[arg(long)]
     pub include_forks: bool,
 
-    /// Skip archived repositories
+    /// Skip archived repositories (with --user: in stars, languages and top repositories)
     #[arg(long)]
     pub exclude_archived: bool,
 

@@ -24,6 +24,11 @@ pub enum Role {
     Grad(u8),
     /// The highest value in a table column (bold cyan, a color no other cell uses).
     Lead,
+    /// Categorical series 0-5 (languages): one distinct hue each; 5 is "other".
+    Series(u8),
+    /// Activity intensity 1-4 on one green ramp, dim to bright (contribution
+    /// calendar, monthly bars). Unlike `Grad`, busy never turns red.
+    Heat(u8),
 }
 
 const BORDERS: [(u8, u8, u8); 4] = [
@@ -43,6 +48,30 @@ const LOW: (u8, u8, u8) = (0x77, 0xca, 0x9b);
 const MID: (u8, u8, u8) = (0xcb, 0xc0, 0x6c);
 const HIGH: (u8, u8, u8) = (0xdc, 0x4c, 0x4c);
 const LEAD: (u8, u8, u8) = (0x56, 0xc8, 0xe8);
+const SERIES: [(u8, u8, u8); 6] = [
+    (0xd4, 0xff, 0x3f),
+    (0xff, 0x4f, 0xb4),
+    (0xc7, 0xb5, 0xff),
+    (0xff, 0x7a, 0x2e),
+    (0x5b, 0x74, 0xff),
+    (0x8a, 0x8f, 0x98),
+];
+/// A calendar day with no contributions: a gray square, as on GitHub.
+const HEAT_EMPTY: (u8, u8, u8) = (0x2d, 0x33, 0x3b);
+const HEAT: [(u8, u8, u8); 4] = [
+    (0x2f, 0x6f, 0x45),
+    (0x3a, 0x9a, 0x5a),
+    (0x4c, 0xc3, 0x6f),
+    (0x7e, 0xe7, 0x87),
+];
+const SERIES16: [AnsiColor; 6] = [
+    AnsiColor::BrightGreen,
+    AnsiColor::BrightMagenta,
+    AnsiColor::BrightWhite,
+    AnsiColor::BrightYellow,
+    AnsiColor::BrightBlue,
+    AnsiColor::White,
+];
 
 /// Gradient color at position 0-100: linear low→mid over 0-50, mid→high over 50-100.
 pub fn gradient(pos: u8) -> (u8, u8, u8) {
@@ -113,6 +142,27 @@ pub fn style(role: Role, tier: Tier) -> Style {
         Role::Lead => s
             .fg_color(rgb(tier, LEAD, AnsiColor::BrightCyan))
             .effects(Effects::BOLD),
+        Role::Heat(0) => s.fg_color(rgb(tier, HEAT_EMPTY, AnsiColor::BrightBlack)),
+        Role::Heat(level) => {
+            let i = (level.clamp(1, 4) - 1) as usize;
+            let basic = if i < 2 {
+                AnsiColor::Green
+            } else {
+                AnsiColor::BrightGreen
+            };
+            let st = s.fg_color(rgb(tier, HEAT[i], basic));
+            // 16 colors have two greens: dim the lowest, bold the highest.
+            match (tier, i) {
+                (Tier::Ansi16, 0) => st.effects(Effects::DIMMED),
+                (Tier::Ansi16, 3) => st.effects(Effects::BOLD),
+                _ => st,
+            }
+        }
+        Role::Series(i) => {
+            let i = (i as usize).min(SERIES.len() - 1);
+            s.fg_color(rgb(tier, SERIES[i], SERIES16[i]))
+                .effects(Effects::BOLD)
+        }
     }
 }
 
@@ -180,6 +230,25 @@ mod tests {
         assert_eq!(paint(&m, Role::Border(0), "─"), "\x1b[32m─\x1b[0m");
         assert!(paint(&m, Role::Grad(80), "■").starts_with("\x1b[91m"));
         assert!(paint(&m, Role::Dim, "x").starts_with("\x1b[2m"));
+    }
+
+    #[test]
+    fn heat_is_one_green_ramp_that_never_turns_red() {
+        for (i, c) in HEAT.iter().enumerate() {
+            assert!(c.1 > c.0 && c.1 > c.2, "level {} is green", i + 1);
+        }
+        assert!(
+            HEAT.windows(2).all(|w| w[1].1 > w[0].1),
+            "brighter per level"
+        );
+        let m = Mode::styled(Tier::Ansi16, crate::style::Glyphs::Unicode, 80);
+        for level in 1..=4 {
+            let s = paint(&m, Role::Heat(level), "■");
+            assert!(
+                s.contains("\x1b[32m") || s.contains("\x1b[92m"),
+                "{level}: {s:?}"
+            );
+        }
     }
 
     #[test]

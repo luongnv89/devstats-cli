@@ -55,6 +55,7 @@ API responses are cached for an hour per token, so re-sorting or re-rendering co
 | HTML report | One offline file: KPI tiles, charts, sortable and searchable table, light/dark |
 | Scriptable | `--format json` or `tsv`; plain TSV automatically when stdout is piped |
 | GitHub Enterprise | Point `--api-url` at your server |
+| One user's year | `--user LOGIN`: a summary card to screenshot and share (commits, PRs, projects, best day, top 3 projects), or `--full` for streaks, languages, insights and the calendar |
 
 ## Quick start
 
@@ -195,6 +196,67 @@ Every contributor as TSV:
 devstats anthropics --format tsv --top 0 > contributors.tsv
 ```
 
+### One user's year
+
+`--user` profiles one GitHub user instead of ranking contributors. By default it prints a
+summary card made for a screenshot. It opens with the GitHub profile address, then the
+total contributions as the profile shows them and the period they cover ("31,533
+contributions · Jan 1 → Dec 3, 2026"), and the contribution calendar as on the profile
+page (weekdays, months, a green heatmap) with the best day marked ◆. Below that come
+commits, pull requests, new repositories, projects contributed to, the most active
+weekday, the best day, and the top 3 open-source projects. It ends with a credit line
+for devstats. It's a fixed 64 columns wide, enough for a year of weeks, so it looks the
+same in any terminal. On a narrower screen, such as a phone, it drops the border and
+shows the latest weeks. `--year` picks a calendar year; `--period`, `--since` and
+`--until` work too.
+
+```bash
+devstats --user luongnv89 --year 2026
+devstats --user https://github.com/luongnv89 --year 2026 --html card.html
+devstats --user luongnv89 --full
+devstats --user luongnv89 --format json | jq '.top_projects[:3]'
+```
+
+`--html` writes the same summary as a self-contained 4:5 card (the shape social feeds show
+uncropped), styled as the command and its output: the `devstats` prompt, the profile
+address, contributions as the headline, the contribution calendar with the best day
+ringed, the numbers, the top projects and the devstats credit, in devstats' black, white
+and green. It scales to fit any screen, so a screenshot of the page is ready to post.
+
+`--full` shows everything, the way [devstats.info](https://www.devstats.info) does:
+contributions, PRs merged and reviewed, issues closed, longest and current streak, busiest
+month and date, stars and forks, languages, top repositories, insights (devstats.info's
+"Prolific Committer", "High Merge Rate", "Rust Specialist" and so on), a power level, and a
+contribution calendar. With `--html` it writes the full card. `--format json` always
+carries every field.
+
+"Projects contributed to" counts every repository, whoever owns it, with a commit, pull
+request, issue or review by the user; "new repositories" counts repositories they
+created. The top 3 projects are always public repositories. Both come from GitHub's per-repository contribution lists, read one month at a
+time. `--format tsv` prints one line: login,
+contributions, commits, prs, prs_merged, prs_reviewed, issues, issues_closed, stars, forks,
+repos_created, active_days, longest_streak, current_streak, followers, power, power_level.
+
+`--user` needs a token, because GitHub serves the contribution calendar only through its
+GraphQL API, which requires authentication.
+
+**Private repositories.** GitHub's calendar includes private contributions in the
+total, but it reports them only as a single number, even to the user's own token. So when the
+token belongs to the user being profiled (`gh auth login` as yourself, for example),
+devstats lists the private repositories the token can read, skipping forks and repositories
+not pushed in the range. It then counts the user's commits on each one's default branch,
+one request per repository. Those commits are added to the commit total, and the card
+shows them as "5,530 private". The private repositories also count toward projects
+contributed to, and the ones the user owns toward new repositories. The JSON splits the
+total into `totals.public_commits` and `totals.private_commits`. With another user's
+token, or with `--public-only`, only public repositories are counted. Private
+repositories the token can't read, such as those in SAML-protected organizations it isn't
+authorized for, are missed. Stars, forks and languages come from the
+public repositories the user owns; forks are left out unless you pass `--include-forks`.
+The power level uses devstats.info's formula (commits + 5 x PRs + 2 x issues + 10 x
+repositories created, on a log scale to 100). devstats.info's "Top X%" rank needs its
+community database, so the CLI doesn't show one.
+
 ## FAQ
 
 **Why do some contributors show 0 lines?** GitHub reports 0 lines for repositories with
@@ -257,6 +319,10 @@ given as a whole is counted once. An unknown name prints a warning and the other
 
 | Option | Default | What it does |
 |---|---|---|
+| `-u, --user LOGIN` | | Profile one GitHub user instead of ranking contributors (see [One user's year](#one-users-year)) |
+| `--full` | off | With `--user`: every stat (and the full HTML card) instead of the summary |
+| `--public-only` | off | With `--user`: leave out the commits in private repositories, which are otherwise counted when the token is the user's own |
+| `-y, --year YEAR` | | Only count activity in this calendar year |
 | `--html [PATH]` | `devstats-report.html` | Also write the HTML report. Put it after the targets, or use `--html=PATH` |
 | `-f, --format` | `table` | `table`, `json`, or `tsv` on stdout |
 | `-s, --sort` | `commits` | `commits`, `additions`, `deletions`, `lines`, `prs`, `issues`, `repos` |

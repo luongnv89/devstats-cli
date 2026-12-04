@@ -4,6 +4,7 @@ pub mod cache;
 pub mod repos;
 pub mod search;
 pub mod stats;
+pub mod user;
 
 use std::io::Read;
 use std::sync::Arc;
@@ -33,6 +34,8 @@ pub struct Resp {
     pub status: u16,
     pub body: Value,
     pub next: Option<String>,
+    /// The `rel="last"` page number of a paginated list, if the `Link` header has one.
+    pub last: Option<u64>,
 }
 
 impl Client {
@@ -77,10 +80,31 @@ impl Client {
     /// 202/204/404 mean. Fails only on network errors, repeated 5xx, or a rate limit
     /// that would take longer than `MAX_RATE_WAIT` to reset.
     pub fn get(&self, path_or_url: &str) -> Result<Resp> {
-        let url = self.url(path_or_url);
-        if let Some(hit) = self.cache.as_ref().and_then(|c| c.get(&url)) {
+        self.send(&self.url(path_or_url), None)
+    }
+
+    /// POST a GraphQL query to the GraphQL endpoint that sits beside the REST base
+    /// (`/graphql` on github.com, `/api/graphql` for GitHub Enterprise's `/api/v3`).
+    /// Same retries, rate-limit waits and cache as [`Client::get`]; the cache key
+    /// includes the request body.
+    pub fn graphql(&self, query: &str, variables: Value) -> Result<Resp> {
+        let url = match self.base.strip_suffix("/api/v3") {
+            Some(host) => format!("{host}/api/graphql"),
+            None => format!("{}/graphql", self.base),
+        };
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        self.send(&url, Some(&body))
+    }
+
+    fn send(&self, url: &str, body: Option<&Value>) -> Result<Resp> {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let key = match body {
+            Some(b) => format!("POST {url}\n{b}"),
+            None => url.to_string(),
+        };
+        if let Some(hit) = self.cache.as_ref().and_then(|c| c.get(&key)) {
             self.ui
-                .debug(&format!("GET {url} → {} (cached)", hit.status));
+                .debug(&format!("{method} {url} → {} (cached)", hit.status));
             return Ok(hit);
         }
         let mut attempt = 0u32;
@@ -88,13 +112,17 @@ impl Client {
             attempt += 1;
             let mut req = self
                 .agent
-                .get(&url)
+                .request(method, url)
                 .set("Accept", "application/vnd.github+json")
                 .set("X-GitHub-Api-Version", "2022-11-28");
             if let Some(t) = &self.token {
                 req = req.set("Authorization", &format!("Bearer {t}"));
             }
-            let resp = match req.call() {
+            let sent = match body {
+                Some(b) => req.send_json(b),
+                None => req.call(),
+            };
+            let resp = match sent {
                 Ok(r) => r,
                 Err(ureq::Error::Status(_, r)) => r,
                 Err(ureq::Error::Transport(t)) => {
@@ -117,8 +145,9 @@ impl Client {
                 .header("retry-after")
                 .and_then(|v| v.parse::<u64>().ok());
             let next = resp.header("link").and_then(parse_next_link);
+            let last = resp.header("link").and_then(parse_last_page);
             self.ui.debug(&format!(
-                "GET {url} → {status}{}",
+                "{method} {url} → {status}{}",
                 remaining
                     .as_deref()
                     .map(|r| format!(" (rate limit left: {r})"))
@@ -178,10 +207,15 @@ impl Client {
                 return Err(AppError::runtime("GitHub rejected the token (401 Bad credentials)")
                     .hint("check --token / GITHUB_TOKEN / GH_TOKEN, or unset them to run unauthenticated"));
             }
-            let resp = Resp { status, body, next };
+            let resp = Resp {
+                status,
+                body,
+                next,
+                last,
+            };
             if status == 200 {
                 if let Some(c) = &self.cache {
-                    c.put(&url, &resp);
+                    c.put(&key, &resp);
                 }
             }
             return Ok(resp);
@@ -270,6 +304,23 @@ pub fn resolve_token(flag: Option<&str>, default_api: bool) -> Option<(String, &
     None
 }
 
+/// The `page` number of the `rel="last"` URL in a `Link` header. With `per_page=1`
+/// it is the number of items in the list, read in one request.
+pub fn parse_last_page(header: &str) -> Option<u64> {
+    header.split(',').find_map(|part| {
+        let mut pieces = part.split(';');
+        let url = pieces.next()?.trim().strip_prefix('<')?.strip_suffix('>')?;
+        if !pieces.any(|p| p.trim() == "rel=\"last\"") {
+            return None;
+        }
+        let query = url.split_once('?')?.1;
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("page="))
+            .and_then(|n| n.parse().ok())
+    })
+}
+
 /// Percent-encode a search query for a URL.
 pub fn encode_query(q: &str) -> String {
     let mut out = String::new();
@@ -297,6 +348,17 @@ mod tests {
             Some("https://api.github.com/x?page=2")
         );
         assert_eq!(parse_next_link(r#"<https://a/x?page=1>; rel="prev""#), None);
+    }
+
+    #[test]
+    fn last_page() {
+        let h = r#"<https://api.github.com/x?per_page=1&page=2>; rel="next", <https://api.github.com/x?per_page=1&page=410>; rel="last""#;
+        assert_eq!(parse_last_page(h), Some(410));
+        assert_eq!(parse_last_page(r#"<https://a/x?page=2>; rel="next""#), None);
+        assert_eq!(
+            parse_last_page(r#"<https://a/x?per_page=1>; rel="last""#),
+            None
+        );
     }
 
     #[test]

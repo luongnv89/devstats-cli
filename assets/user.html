@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="devstats">
+<title>devstats · user card</title>
+<style>
+/*
+ * devstats user card: a bento "wrapped" card for one GitHub user.
+ * Offline by design: no web fonts, no external scripts; the only remote asset is the
+ * avatar, which falls back to initials. Tile colors carry no data, so every tile also
+ * has a text label; text on each tile meets 4.5:1 (ink #0c0c0c on the light tiles,
+ * white on blue); the monthly bars meet 3:1 on lime (ink at 50%: 3.5:1).
+ */
+:root {
+  --page: #1a1a1a;
+  --card: #0c0c0c;
+  --ink: #0c0c0c;
+  --paper: #f4f1ea;
+  --muted: rgba(244, 241, 234, .62);
+  --line: rgba(244, 241, 234, .9);
+  --lime: #d4ff3f;
+  --pink: #ff4fb4;
+  --lavender: #c9b8ff;
+  --orange: #ff6b1a;
+  --blue: #3a3dff;
+  --gray: #8a8f98;
+  --heat0: #1b2a1f; --heat1: #0e5a2a; --heat2: #17863c; --heat3: #22b14f; --heat4: #39e46f;
+  --display: "Archivo Black", "Arial Black", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+  --r: 28px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--paper); }
+body { min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 32px 12px 48px; font-family: var(--mono); }
+.card {
+  width: 100%; max-width: 560px; background: var(--card); border-radius: 36px;
+  padding: 28px 24px 22px; display: flex; flex-direction: column; gap: 14px;
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .8);
+}
+.head { display: flex; gap: 20px; align-items: center; margin-bottom: 6px; }
+.avatar {
+  flex: none; width: 128px; height: 128px; border-radius: 26px; overflow: hidden;
+  background: #2a2a2a; display: grid; place-items: center;
+  font: 900 44px/1 var(--display); color: var(--paper);
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.who { min-width: 0; }
+.title { font: 900 clamp(30px, 11vw, 64px)/0.95 var(--display); letter-spacing: -0.03em; margin: 0 0 12px; white-space: nowrap; overflow: hidden; }
+.title.small { font-size: clamp(26px, 7vw, 36px); }
+.handle { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 17px; }
+.pill { background: var(--paper); color: var(--ink); border-radius: 999px; padding: 6px 14px; font-size: 15px; white-space: nowrap; }
+.row { display: grid; gap: 14px; }
+.r1 { grid-template-columns: 1.45fr 1fr; }
+.r2 { grid-template-columns: 1.15fr 1fr 1fr; }
+.r3 { grid-template-columns: repeat(4, 1fr); }
+.tile { border-radius: var(--r); padding: 20px 20px 18px; color: var(--ink); min-width: 0; position: relative; display: flex; flex-direction: column; }
+.tile .label { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; }
+.tile .big { font: 900 64px/1 var(--display); letter-spacing: -0.04em; white-space: nowrap; overflow: hidden; margin-top: auto; }
+.tile .sub { font: 800 19px/1.15 var(--display); letter-spacing: -0.01em; margin-top: 6px; }
+.tile .sub.alone { margin-top: auto; font-size: 26px; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; }
+.tall { min-height: 236px; }
+.mid { min-height: 150px; }
+.lime { background: var(--lime); }
+.pink { background: var(--pink); }
+.lavender { background: var(--lavender); }
+.orange { background: var(--orange); }
+.blue { background: var(--blue); color: #fff; }
+.mid .big { font-size: 40px; }
+.bars { display: flex; align-items: flex-end; gap: 4px; height: 64px; margin-top: 14px; }
+.bars i { flex: 1; min-height: 6px; border-radius: 4px; background: rgba(12, 12, 12, .5); }
+.bars i.top { background: var(--ink); }
+.dots { display: flex; gap: 5px; margin-top: 14px; }
+.dots i { flex: 1; max-width: 30px; aspect-ratio: 1; border-radius: 7px; border: 2.5px solid var(--ink); }
+.dots i.on { background: var(--ink); }
+.spark { position: absolute; top: 16px; right: 18px; width: 40px; height: 40px; }
+.mini { border: 1.5px solid rgba(244, 241, 234, .28); color: var(--paper); border-radius: 22px; padding: 14px 14px 12px; }
+.mini .label { font-size: 10px; letter-spacing: .02em; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.mini .big { font-size: 26px; margin-top: 10px; }
+.mini .sub { font: 400 11px/1.3 var(--mono); color: var(--muted); margin-top: 4px; letter-spacing: 0; }
+.langs { padding: 8px 4px 0; }
+.langs .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.langs .label { font-size: 15px; letter-spacing: .16em; }
+.langs .name { font: 900 30px/1 var(--display); letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stack { display: flex; height: 26px; border-radius: 999px; overflow: hidden; gap: 0; }
+.stack i { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 14px; font-size: 16px; }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.legend b { width: 16px; height: 16px; border-radius: 4px; display: inline-block; }
+.power { border: 2px solid var(--line); border-radius: 26px; padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 6px; }
+.power .label { font-size: 15px; letter-spacing: .16em; }
+.power .lvl { font: 900 30px/1 var(--display); letter-spacing: -0.02em; text-align: right; }
+.power .score { display: block; font: 400 12px/1.4 var(--mono); color: var(--muted); letter-spacing: .04em; margin-top: 4px; text-align: right; }
+.desc { color: var(--muted); font-size: 12px; line-height: 1.5; margin: -4px 6px 0; }
+.heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: 3px; margin-top: 6px; }
+.heat i { aspect-ratio: 1; border-radius: 3px; background: var(--heat0); }
+.heat i.l1 { background: var(--heat1); } .heat i.l2 { background: var(--heat2); }
+.heat i.l3 { background: var(--heat3); } .heat i.l4 { background: var(--heat4); }
+.heat i.out { background: transparent; }
+.foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; font-size: 13px; color: var(--muted); letter-spacing: .08em; }
+.foot .brand { display: flex; align-items: center; gap: 10px; color: var(--paper); font-size: 17px; letter-spacing: 0; }
+.foot .brand b { width: 20px; height: 20px; border-radius: 6px; background: var(--paper); display: inline-block; }
+.notes { max-width: 560px; margin: 18px 12px 0; color: rgba(244, 241, 234, .5); font-size: 11px; line-height: 1.6; }
+.notes p { margin: 0 0 4px; }
+a { color: inherit; }
+.section-label { font-size: 15px; letter-spacing: .16em; margin: 0 0 12px; font-weight: 400; }
+.repos { padding: 8px 4px 0; }
+.repos ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.repos li { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; padding: 10px 0; border-top: 1px solid rgba(244, 241, 234, .14); }
+.repos li:first-child { border-top: 0; padding-top: 2px; }
+.repos .rank { color: var(--muted); font-size: 14px; }
+.repos .name { font: 900 19px/1.2 var(--display); letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; color: var(--paper); }
+.repos a.name:hover, .repos a.name:focus-visible { text-decoration: underline; }
+.repos .stars { font: 900 19px/1.2 var(--display); white-space: nowrap; text-align: right; }
+.repos .stars::before { content: "★ "; color: var(--lime); font-size: 15px; }
+.repos .meta { grid-column: 2 / 4; display: flex; gap: 10px; align-items: baseline; min-width: 0; color: var(--muted); font-size: 12px; }
+.repos .meta .lang { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--paper); }
+.repos .meta .lang b { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.repos .meta .about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.insights { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.insight { border-radius: 18px; padding: 12px 16px; background: #171717; border: 1.5px solid rgba(244, 241, 234, .16); display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: baseline; }
+.insight .mark { grid-row: 1 / 3; font-size: 18px; line-height: 1; }
+.insight.achievement .mark { color: var(--lime); }
+.insight.notable .mark { color: var(--lavender); }
+.insight .t { font: 900 17px/1.2 var(--display); letter-spacing: -0.01em; }
+.insight .d { color: var(--muted); font-size: 12px; line-height: 1.45; }
+@media (max-width: 520px) {
+  .card { padding: 20px 14px 18px; border-radius: 28px; gap: 10px; }
+  .row { gap: 10px; }
+  .avatar { width: 92px; height: 92px; border-radius: 20px; }
+  .tile { padding: 16px 14px 14px; border-radius: 22px; }
+  .tile .big { font-size: 46px; }
+  .mid .big { font-size: 28px; }
+  .r2 { grid-template-columns: repeat(2, 1fr); }
+  .r2 > .blue { grid-column: 1 / -1; }
+  .r3 { grid-template-columns: repeat(2, 1fr); }
+  .tall { min-height: 190px; }
+  .langs .name, .power .lvl { font-size: 22px; }
+  .spark { display: none; }
+  .r2 .tile .label { font-size: 11px; letter-spacing: .1em; }
+  .power { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .power .lvl, .power .score { text-align: left; }
+  .foot { flex-wrap: wrap; font-size: 11px; }
+  .foot > span:last-child { white-space: nowrap; }
+}
+@media print { body { background: #fff; } .notes { color: #444; } }
+</style>
+</head>
+<body>
+<main class="card" id="card" aria-live="polite"></main>
+<section class="notes" id="notes"></section>
+<script type="application/json" id="devstats-data">__DEVSTATS_DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var data = JSON.parse(document.getElementById("devstats-data").textContent);
+  var SERIES = ["var(--lime)", "var(--pink)", "var(--lavender)", "var(--orange)", "var(--blue)", "var(--gray)"];
+
+  function el(tag, attrs) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === "class") n.className = attrs[k];
+      else if (k === "text") n.textContent = attrs[k];
+      else if (k === "style") n.style.cssText = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c == null || c === false) continue;
+      n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    }
+    return n;
+  }
+  function fmt(n) { return Number(n || 0).toLocaleString("en-US"); }
+  function compact(n) {
+    n = Number(n || 0);
+    if (n < 10000) return fmt(n);
+    if (n < 999950) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+    return (n / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M";
+  }
+  function tile(color, size, label, big, sub) {
+    var t = el("div", { class: "tile " + color + " " + size }, el("div", { class: "label", text: label }));
+    if (big != null) t.appendChild(el("div", { class: "big", text: big }));
+    if (sub) t.appendChild(el("div", { class: "sub" + (big == null ? " alone" : ""), text: sub }));
+    return t;
+  }
+  function safeUrl(u) { return /^https:\/\//.test(u || "") ? u : null; }
+
+  var u = data.user, t = data.totals, h = data.highlights, r = data.range;
+  var card = document.getElementById("card");
+  document.title = "@" + u.login + " · devstats";
+
+  // Header: avatar, title, handle and power score.
+  var initials = (u.name || u.login).split(/\s+/).map(function (w) { return w[0]; }).join("").slice(0, 2).toUpperCase();
+  var av = el("div", { class: "avatar", "aria-hidden": "true" });
+  var src = safeUrl(u.avatar_url);
+  if (src) {
+    var img = el("img", { alt: "", src: src + (src.indexOf("?") < 0 ? "?" : "&") + "s=256" });
+    img.onerror = function () { av.textContent = initials; };
+    av.appendChild(img);
+  } else av.textContent = initials;
+  var titleText = r.year ? "My " + r.year : (r.period_label ? r.period_label.replace(/^last/, "Last") : r.since + " → " + r.until);
+  var title = el("h1", { class: "title" + (r.year ? "" : " small"), text: titleText });
+  var handle = el("div", { class: "handle" });
+  var profile = safeUrl(u.html_url);
+  handle.appendChild(profile ? el("a", { href: profile, rel: "noopener", style: "text-decoration:none", text: "@" + u.login }) : el("span", { text: "@" + u.login }));
+  handle.appendChild(el("span", { class: "pill", text: "Power " + data.power.score }));
+  card.appendChild(el("header", { class: "head" }, av, el("div", { class: "who" }, title, handle)));
+
+  // Row 1: commits with monthly bars, streak with the last 7 days.
+  var commits = tile("lime", "tall", "Commits", fmt(t.commits));
+  var months = data.monthly || [];
+  var maxM = Math.max.apply(null, months.map(function (m) { return m.contributions; }).concat([1]));
+  var bars = el("div", { class: "bars", role: "img", "aria-label": "Contributions per month" });
+  months.forEach(function (m) {
+    var i = el("i", { title: m.name + " " + m.month.slice(0, 4) + ": " + fmt(m.contributions) + " contributions" });
+    i.style.height = Math.max(8, Math.round(m.contributions / maxM * 100)) + "%";
+    if (h.best_month && m.month === h.best_month.month) i.className = "top";
+    bars.appendChild(i);
+  });
+  commits.appendChild(bars);
+  var streak = tile("pink", "tall", "Streak", fmt(h.longest_streak.days), h.longest_streak.days === 1 ? "day in a row" : "days in a row");
+  var cal = data.calendar || [];
+  var last7 = cal.slice(-7);
+  var dots = el("div", { class: "dots", role: "img", "aria-label": "Last 7 days: " + last7.filter(function (d) { return d.count > 0; }).length + " active" });
+  last7.forEach(function (d) { dots.appendChild(el("i", { class: d.count > 0 ? "on" : "", title: d.date + ": " + fmt(d.count) })); });
+  streak.appendChild(dots);
+  card.appendChild(el("div", { class: "row r1" }, commits, streak));
+
+  // Row 2: best month, best weekday, stars.
+  var stars = tile("blue", "mid", "Stars", compact(t.stars));
+  stars.insertBefore(el("div", { class: "spark", "aria-hidden": "true" }), stars.firstChild.nextSibling);
+  stars.querySelector(".spark").innerHTML = '<svg viewBox="0 0 40 40" width="40" height="40"><path d="M20 0 C21.5 13 27 18.5 40 20 C27 21.5 21.5 27 20 40 C18.5 27 13 21.5 0 20 C13 18.5 18.5 13 20 0Z" fill="#e8e6ff"/></svg>';
+  var bestMonth = tile("lavender", "mid", "Best month", null, h.best_month ? h.best_month.name : "—");
+  var bestDay = tile("orange", "mid", "Best day", h.best_weekday ? h.best_weekday.day : "—");
+  // Short names (Sep, Wed) for when the full name cannot fit even at the smallest size.
+  [bestMonth.lastChild, bestDay.lastChild].forEach(function (n) {
+    n.setAttribute("data-full", n.textContent);
+    n.setAttribute("data-short", n.textContent.slice(0, 3));
+  });
+  card.appendChild(el("div", { class: "row r2" }, bestMonth, bestDay, stars));
+
+  // Row 3: the rest of the activity.
+  function mini(label, big, sub) {
+    var m = el("div", { class: "tile mini" }, el("div", { class: "label", text: label }), el("div", { class: "big", text: big }));
+    if (sub) m.appendChild(el("div", { class: "sub", text: sub }));
+    return m;
+  }
+  card.appendChild(el("div", { class: "row r3" },
+    mini("Contributions", compact(t.contributions), fmt(h.active_days) + " active days"),
+    mini("Pull requests", compact(t.prs), fmt(t.prs_merged) + " merged"),
+    mini("Reviews", compact(t.prs_reviewed), "PRs reviewed"),
+    mini("Issues", compact(t.issues), fmt(t.issues_closed) + " closed")));
+
+  // Languages.
+  var langs = (data.languages || []).slice(0, 5);
+  if (langs.length) {
+    var rest = 100 - langs.reduce(function (s, l) { return s + l.percentage; }, 0);
+    var parts = langs.map(function (l, i) { return { name: l.name, pct: l.percentage, color: SERIES[i] }; });
+    if (data.languages.length > 5 && rest >= 0.5) parts.push({ name: "Other", pct: rest, color: SERIES[5] });
+    var stack = el("div", { class: "stack", role: "img", "aria-label": parts.map(function (p) { return p.name + " " + Math.round(p.pct) + "%"; }).join(", ") });
+    var legend = el("div", { class: "legend" });
+    parts.forEach(function (p) {
+      stack.appendChild(el("i", { style: "width:" + p.pct + "%;background:" + p.color }));
+      legend.appendChild(el("span", null, el("b", { style: "background:" + p.color }), p.name + " " + Math.round(p.pct) + "%"));
+    });
+    card.appendChild(el("section", { class: "langs" },
+      el("div", { class: "top" }, el("div", { class: "label", text: "LANGUAGES" }), el("div", { class: "name", text: langs[0].name })),
+      stack, legend));
+  }
+
+  // Top repositories by stars.
+  var repos = data.top_repos || [];
+  if (repos.length) {
+    var langColor = {};
+    (data.languages || []).slice(0, 5).forEach(function (l, i) { langColor[l.name] = SERIES[i]; });
+    var list = el("ol");
+    repos.forEach(function (rp, i) {
+      var href = safeUrl(rp.html_url);
+      var name = href ? el("a", { class: "name", href: href, rel: "noopener", title: rp.full_name, text: rp.name })
+                      : el("span", { class: "name", title: rp.full_name, text: rp.name });
+      var meta = el("div", { class: "meta" });
+      if (rp.language) meta.appendChild(el("span", { class: "lang" }, el("b", { style: "background:" + (langColor[rp.language] || SERIES[5]) }), rp.language));
+      if (rp.forks) meta.appendChild(el("span", { style: "flex:none", text: compact(rp.forks) + " forks" }));
+      if (rp.description) meta.appendChild(el("span", { class: "about", title: rp.description, text: rp.description }));
+      list.appendChild(el("li", null,
+        el("span", { class: "rank", text: String(i + 1) }),
+        name,
+        el("span", { class: "stars", "aria-label": fmt(rp.stars) + " stars", text: compact(rp.stars) }),
+        meta));
+    });
+    card.appendChild(el("section", { class: "repos" }, el("h2", { class: "section-label", text: "TOP REPOS" }), list));
+  }
+
+  // Power level.
+  card.appendChild(el("div", { class: "power" },
+    el("div", { class: "label", text: "POWER LEVEL" }),
+    el("div", null, el("div", { class: "lvl", text: data.power.level }), el("span", { class: "score", text: data.power.score + " / 100" }))));
+  card.appendChild(el("p", { class: "desc", text: data.power.description }));
+
+  // Insights: devstats.info's achievements and observations.
+  var insights = data.insights || [];
+  if (insights.length) {
+    var grid = el("section", { class: "insights", "aria-label": "Insights" });
+    insights.forEach(function (it) {
+      grid.appendChild(el("div", { class: "insight " + (it.kind === "achievement" ? "achievement" : "notable") },
+        el("span", { class: "mark", "aria-hidden": "true", text: it.kind === "achievement" ? "★" : "◆" }),
+        el("span", { class: "t", text: it.title }),
+        el("span", { class: "d", text: it.description })));
+    });
+    card.appendChild(grid);
+  }
+
+  // Contribution calendar: the last 53 weeks, Monday-first rows.
+  if (cal.length) {
+    var shown = cal.slice(-371);
+    var first = new Date(shown[0].date + "T00:00:00Z");
+    var lead = (first.getUTCDay() + 6) % 7;
+    var heat = el("div", { class: "heat", role: "img", "aria-label": "Contribution calendar: " + fmt(h.active_days) + " active days" });
+    for (var i = 0; i < lead; i++) heat.appendChild(el("i", { class: "out" }));
+    shown.forEach(function (d) { heat.appendChild(el("i", { class: "l" + d.level, title: d.date + ": " + fmt(d.count) })); });
+    card.appendChild(heat);
+  }
+
+  card.appendChild(el("footer", { class: "foot" },
+    el("span", { class: "brand" }, el("b"), "devstats"),
+    el("span", { text: r.since + " → " + r.until })));
+
+  // Fit big numbers and mini labels inside their tiles; fall back to short names last.
+  // Each pass starts from the stylesheet size and the full text, so it can grow back too.
+  function fit() {
+    Array.prototype.forEach.call(document.querySelectorAll(".title, .tile .big, .tile .sub.alone, .mini .label"), function (b) {
+      b.style.fontSize = "";
+      if (b.hasAttribute("data-full")) b.textContent = b.getAttribute("data-full");
+      var size = parseFloat(getComputedStyle(b).fontSize);
+      var floor = b.classList.contains("label") ? 8 : 12;
+      while (b.scrollWidth > b.clientWidth && size > floor) { size -= 1; b.style.fontSize = size + "px"; }
+      if (b.scrollWidth > b.clientWidth && b.hasAttribute("data-short")) b.textContent = b.getAttribute("data-short");
+    });
+  }
+  fit();
+  // Refit when the viewport changes (window resized, phone rotated).
+  var refit;
+  window.addEventListener("resize", function () { clearTimeout(refit); refit = setTimeout(fit, 100); });
+
+  var notes = document.getElementById("notes");
+  (data.notes || []).forEach(function (n) { notes.appendChild(el("p", { text: n })); });
+  notes.appendChild(el("p", { text: "Generated " + data.generated_at.slice(0, 10) + " by devstats " + data.version + "." }));
+})();
+</script>
+</body>
+</html>
