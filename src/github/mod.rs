@@ -34,6 +34,8 @@ pub struct Resp {
     pub status: u16,
     pub body: Value,
     pub next: Option<String>,
+    /// The `rel="last"` page number of a paginated list, if the `Link` header has one.
+    pub last: Option<u64>,
 }
 
 impl Client {
@@ -143,6 +145,7 @@ impl Client {
                 .header("retry-after")
                 .and_then(|v| v.parse::<u64>().ok());
             let next = resp.header("link").and_then(parse_next_link);
+            let last = resp.header("link").and_then(parse_last_page);
             self.ui.debug(&format!(
                 "{method} {url} → {status}{}",
                 remaining
@@ -204,7 +207,12 @@ impl Client {
                 return Err(AppError::runtime("GitHub rejected the token (401 Bad credentials)")
                     .hint("check --token / GITHUB_TOKEN / GH_TOKEN, or unset them to run unauthenticated"));
             }
-            let resp = Resp { status, body, next };
+            let resp = Resp {
+                status,
+                body,
+                next,
+                last,
+            };
             if status == 200 {
                 if let Some(c) = &self.cache {
                     c.put(&key, &resp);
@@ -296,6 +304,23 @@ pub fn resolve_token(flag: Option<&str>, default_api: bool) -> Option<(String, &
     None
 }
 
+/// The `page` number of the `rel="last"` URL in a `Link` header. With `per_page=1`
+/// it is the number of items in the list, read in one request.
+pub fn parse_last_page(header: &str) -> Option<u64> {
+    header.split(',').find_map(|part| {
+        let mut pieces = part.split(';');
+        let url = pieces.next()?.trim().strip_prefix('<')?.strip_suffix('>')?;
+        if !pieces.any(|p| p.trim() == "rel=\"last\"") {
+            return None;
+        }
+        let query = url.split_once('?')?.1;
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("page="))
+            .and_then(|n| n.parse().ok())
+    })
+}
+
 /// Percent-encode a search query for a URL.
 pub fn encode_query(q: &str) -> String {
     let mut out = String::new();
@@ -323,6 +348,17 @@ mod tests {
             Some("https://api.github.com/x?page=2")
         );
         assert_eq!(parse_next_link(r#"<https://a/x?page=1>; rel="prev""#), None);
+    }
+
+    #[test]
+    fn last_page() {
+        let h = r#"<https://api.github.com/x?per_page=1&page=2>; rel="next", <https://api.github.com/x?per_page=1&page=410>; rel="last""#;
+        assert_eq!(parse_last_page(h), Some(410));
+        assert_eq!(parse_last_page(r#"<https://a/x?page=2>; rel="next""#), None);
+        assert_eq!(
+            parse_last_page(r#"<https://a/x?per_page=1>; rel="last""#),
+            None
+        );
     }
 
     #[test]

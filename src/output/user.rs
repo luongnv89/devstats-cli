@@ -14,13 +14,14 @@ use crate::error::{AppError, Result};
 use crate::style::components::{boxed, table as grid, Col, Line};
 use crate::style::theme::Role;
 use crate::style::{round_half_up, sanitize, truncate, width, Mode};
-use crate::user::UserReport;
+use crate::user::{DayCount, UserReport};
 
 const TEMPLATE: &str = include_str!("../../assets/user.html");
 const SUMMARY_TEMPLATE: &str = include_str!("../../assets/user-summary.html");
-/// Width of the summary card: fixed, so a screenshot looks the same in any terminal
-/// and still fits a phone.
-pub const SUMMARY_WIDTH: usize = 50;
+/// Width of the summary card: fixed, so a screenshot looks the same in any terminal,
+/// and wide enough for a year of calendar weeks (4 label cells + 53 weeks). Narrower
+/// terminals (a phone) get the borderless layout with the latest weeks.
+pub const SUMMARY_WIDTH: usize = 64;
 const PLACEHOLDER: &str = "__DEVSTATS_DATA__";
 /// Languages drawn in the bar and legend; the rest are merged into "other".
 const BAR_LANGUAGES: usize = 5;
@@ -109,9 +110,14 @@ pub fn range_label(r: &UserReport, mode: &Mode) -> String {
     }
 }
 
-/// The shareable summary card: the numbers that matter, sized for one screenshot.
-/// A [`SUMMARY_WIDTH`]-cell box, or borderless at the terminal's width when it is
-/// narrower.
+/// Where devstats lives, for the credit line at the bottom of the card.
+pub const HOME: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The shareable summary card, sized for one screenshot: the profile address, the
+/// contributions GitHub's profile shows, the contribution calendar with the best day
+/// marked, six numbers, the top 3 open-source projects and a credit line.
+/// A [`SUMMARY_WIDTH`]-cell box (wide enough for a year of weeks), or borderless at
+/// the terminal's width when it is narrower.
 pub fn summary(r: &UserReport, mode: &Mode) -> String {
     let boxed_card = mode.width >= SUMMARY_WIDTH;
     let w = if boxed_card {
@@ -126,64 +132,80 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
     let h = &r.highlights;
     let mut lines: Vec<Line> = vec![Line::new()];
 
-    // Who, then the headline: commits and the period they cover,
-    // "8,057 commits · Jan 1 → Dec 3, 2026".
-    let login = format!("@{}", sanitize(&r.user.login, false));
-    lines.push(Line::of(
-        mode,
-        Role::Lead,
-        &truncate(&login, cw, mode.unicode()),
-    ));
-    if let Some(name) = &r.user.name {
-        lines.push(clip(mode, Role::Dim, name, cw));
-    }
+    // Who: the profile address, in place of a name or handle.
+    lines.push(clip(mode, Role::Lead, &profile_link(r), cw));
     lines.push(Line::new());
-    let (days, unit, dates) = period(r, mode);
-    let mut span = Line::of(mode, Role::Series(0), &thousands(t.commits));
-    span.push(
+
+    // The headline: the contributions GitHub's profile shows, and the period,
+    // "31,533 contributions · Jan 1 → Dec 3, 2026".
+    let (_, _, dates) = period(r, mode);
+    let mut head = Line::of(mode, Role::Series(0), &thousands(t.contributions));
+    head.push(
         mode,
         Role::Title,
-        if t.commits == 1 {
-            " commit"
+        if t.contributions == 1 {
+            " contribution"
         } else {
-            " commits"
+            " contributions"
         },
     );
     let rest = format!("{}{dates}", sep(mode));
-    if span.width + width(&rest) <= cw {
-        span.push(mode, Role::Dim, &rest);
-        lines.push(span);
+    if head.width + width(&rest) <= cw {
+        head.push(mode, Role::Dim, &rest);
+        lines.push(head);
     } else {
-        lines.push(span);
+        lines.push(head);
         lines.push(clip(mode, Role::Dim, &dates, cw));
+    }
+
+    // The contribution calendar, as on the GitHub profile, best day marked.
+    if !r.calendar.is_empty() {
+        lines.push(Line::new());
+        let best = h.best_day.as_ref();
+        let (cal, shown) = calendar_lines(r, mode, cw, best.map(|d| d.date.as_str()));
+        lines.extend(cal);
+        lines.extend(calendar_legend(mode, best, shown < weeks_in(r), cw));
     }
     lines.push(Line::new());
 
     // The numbers: right-aligned in one column, each in its own color.
-    let peak = h.most_commits_day.as_ref();
-    let stats: Vec<(String, String, u8)> = vec![
-        (days, unit, 0),
-        (thousands(t.prs), "pull requests".into(), 1),
+    let mut commits = String::from(if t.commits == 1 { "commit" } else { "commits" });
+    if t.private_commits > 0 {
+        commits.push_str(&format!(" ({} private)", thousands(t.private_commits)));
+    }
+    let best = h.best_day.as_ref();
+    let best_date = best.and_then(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok());
+    let stats: Vec<(String, String, Role)> = vec![
+        (thousands(t.commits), commits, Role::Series(0)),
+        (thousands(t.prs), "pull requests".into(), Role::Series(1)),
+        (
+            thousands(t.repos_created as u64),
+            "new repositories".into(),
+            Role::Series(2),
+        ),
         (
             thousands(t.projects as u64),
             "projects contributed to".into(),
-            2,
+            Role::Series(3),
         ),
-        (thousands(t.repos_created as u64), "new projects".into(), 3),
         (
             h.best_weekday
                 .as_ref()
                 .map_or("-".into(), |w| w.day.to_string()),
             "most active day".into(),
-            4,
+            Role::Series(4),
         ),
         (
-            peak.map_or("-".into(), |d| thousands(d.count)),
-            match peak.and_then(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok()) {
-                Some(day) => format!("commits on {}", day.format("%b %-d")),
-                None => "most commits in a day".into(),
+            best_date.map_or("-".into(), |d| d.format("%b %-d").to_string()),
+            match best {
+                Some(d) => format!(
+                    "best day{}{}",
+                    sep(mode),
+                    plural(d.count, "contribution", "contributions")
+                ),
+                None => "best day".into(),
             },
-            0,
+            Role::Lead,
         ),
     ];
     let vw = stats
@@ -192,29 +214,24 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         .max()
         .unwrap_or(0)
         .max(6);
-    for (i, (value, label, color)) in stats.iter().enumerate() {
+    for (value, label, role) in &stats {
         let mut l = Line::new();
         l.pad(vw - width(value));
-        let role = if i == 5 {
-            Role::Lead
-        } else {
-            Role::Series(*color)
-        };
-        l.push(mode, role, value).pad(3);
-        let label = if i == 5 && peak.is_some() {
-            format!("{label} (best day)")
-        } else {
-            label.clone()
-        };
-        l.append(&clip(mode, Role::Text, &label, cw.saturating_sub(vw + 3)));
+        l.push(mode, *role, value).pad(3);
+        l.append(&clip(mode, Role::Text, label, cw.saturating_sub(vw + 3)));
         lines.push(l);
     }
 
-    // Top 3 projects by contributions.
+    // Top 3 open-source projects by contributions.
     if !r.top_projects.is_empty() {
         lines.push(Line::new());
-        let mut title = Line::of(mode, Role::Title, "top projects");
         let unit = "contributions";
+        let heading = if cw >= 26 + 2 + width(unit) {
+            "top open-source projects"
+        } else {
+            "top projects"
+        };
+        let mut title = Line::of(mode, Role::Title, heading);
         title.pad(cw.saturating_sub(title.width + width(unit)));
         title.push(mode, Role::Dim, unit);
         lines.push(title);
@@ -240,12 +257,16 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         }
     }
 
+    // Credit: what made the card, and where to get it.
     lines.push(Line::new());
-    let link = match r.user.html_url.trim_start_matches("https://") {
-        "" => format!("github.com/{}", r.user.login),
-        url => url.to_string(),
-    };
-    lines.push(clip(mode, Role::Accent, &link, cw));
+    let home = HOME.trim_start_matches("https://");
+    let credit = format!("made with devstats{}{home}", sep(mode));
+    if width(&credit) <= cw {
+        lines.push(clip(mode, Role::Dim, &credit, cw));
+    } else {
+        lines.push(clip(mode, Role::Dim, "made with devstats", cw));
+        lines.push(clip(mode, Role::Dim, home, cw));
+    }
     if boxed_card {
         lines.push(Line::new());
     }
@@ -272,6 +293,70 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         }
         out
     }
+}
+
+/// `github.com/LOGIN`, from the profile URL.
+fn profile_link(r: &UserReport) -> String {
+    match r.user.html_url.trim_start_matches("https://") {
+        "" => format!("github.com/{}", sanitize(&r.user.login, false)),
+        url => sanitize(url, false),
+    }
+}
+
+/// The calendar's key, `less ·■■■■ more`, then the best day: `◆ best day Aug 21 (412)`,
+/// on one line when it fits, else two. Says "latest weeks" when the calendar is cut.
+fn calendar_legend(mode: &Mode, best: Option<&DayCount>, cut: bool, cw: usize) -> Vec<Line> {
+    let mut key = Line::new();
+    key.pad(4);
+    key.push(mode, Role::Dim, "less ");
+    for lvl in 0..=4u8 {
+        let (g, role) = cell(mode, lvl);
+        key.push(mode, role, g);
+    }
+    key.push(mode, Role::Dim, " more");
+    if cut {
+        key.push(mode, Role::Dim, &format!("{}latest weeks", sep(mode)));
+    }
+    let mut out = vec![key];
+    if let Some(d) = best {
+        let day = NaiveDate::parse_from_str(&d.date, "%Y-%m-%d")
+            .map(|x| x.format("%b %-d").to_string())
+            .unwrap_or_else(|_| d.date.clone());
+        let mut b = Line::of(mode, Role::Lead, best_glyph(mode));
+        b.push(
+            mode,
+            Role::Dim,
+            &format!(" best day {day} ({})", thousands(d.count)),
+        );
+        let last = out.last_mut().unwrap();
+        if last.width + 3 + b.width <= cw {
+            last.pad(3).append(&b);
+        } else {
+            let mut l = Line::new();
+            l.pad(4).append(&b);
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// The mark on the calendar's best day.
+fn best_glyph(mode: &Mode) -> &'static str {
+    mode.g("◆", "@")
+}
+
+/// One calendar cell at intensity `lvl` (0-4): with color, GitHub-style squares, gray
+/// for none then one green ramp; without it, the glyph's density carries the level.
+fn cell(mode: &Mode, lvl: u8) -> (&'static str, Role) {
+    const UNI: [&str; 5] = ["·", "░", "▒", "▓", "█"];
+    const ASCII: [&str; 5] = [".", ":", "+", "*", "#"];
+    let lvl = lvl.min(4);
+    let g = match (mode.color(), mode.unicode()) {
+        (true, true) => "■",
+        (_, true) => UNI[lvl as usize],
+        (_, false) => ASCII[lvl as usize],
+    };
+    (g, Role::Heat(lvl))
 }
 
 /// The period's length and dates: ("337", "days", "Jan 1 → Dec 3, 2026").
@@ -365,7 +450,14 @@ pub fn table(r: &UserReport, mode: &Mode) -> String {
         ));
     }
     if !r.calendar.is_empty() {
-        let (lines, shown) = calendar_lines(r, mode, inner);
+        let best = r.highlights.best_day.as_ref().map(|d| d.date.as_str());
+        let (mut lines, shown) = calendar_lines(r, mode, inner, best);
+        lines.extend(calendar_legend(
+            mode,
+            r.highlights.best_day.as_ref(),
+            false,
+            inner,
+        ));
         let footer = if shown < weeks_in(r) {
             format!("last {shown} weeks")
         } else {
@@ -781,6 +873,13 @@ fn activity_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
         ),
         stat(mode, &thousands(t.repos_created as u64), "repos created"),
     ];
+    if t.private_commits > 0 {
+        items.push(stat(
+            mode,
+            &thousands(t.private_commits),
+            "of the commits in private repos",
+        ));
+    }
     if t.private_contributions > 0 {
         items.push(stat(
             mode,
@@ -940,10 +1039,14 @@ fn weeks_in(r: &UserReport) -> usize {
 }
 
 /// A GitHub-style heatmap: rows Monday → Sunday, one column per week, the most
-/// recent weeks that fit. Returns the lines and the number of weeks shown.
-fn calendar_lines(r: &UserReport, mode: &Mode, inner: usize) -> (Vec<Line>, usize) {
-    const UNI: [&str; 5] = ["·", "░", "▒", "▓", "█"];
-    const ASCII: [&str; 5] = [".", ":", "+", "*", "#"];
+/// recent weeks that fit, the `best` day (YYYY-MM-DD) marked. Returns the lines and
+/// the number of weeks shown.
+fn calendar_lines(
+    r: &UserReport,
+    mode: &Mode,
+    inner: usize,
+    best: Option<&str>,
+) -> (Vec<Line>, usize) {
     const LABELS: [&str; 7] = ["Mon", "", "Wed", "", "Fri", "", "Sun"];
     let days: Vec<(NaiveDate, u8)> = r
         .calendar
@@ -961,11 +1064,15 @@ fn calendar_lines(r: &UserReport, mode: &Mode, inner: usize) -> (Vec<Line>, usiz
     let total = weeks_in(r);
     let shown = total.min(inner.saturating_sub(4)).max(1);
     let skip = total - shown;
+    let best = best.and_then(|b| NaiveDate::parse_from_str(b, "%Y-%m-%d").ok());
+    // Some(level), or Some(BEST) for the best day.
+    const BEST: u8 = u8::MAX;
     let mut grid = vec![vec![None::<u8>; shown]; 7];
     for (d, lvl) in &days {
         let week = ((*d - start).num_days() / 7) as usize;
         if week >= skip {
-            grid[d.weekday().num_days_from_monday() as usize][week - skip] = Some(*lvl);
+            let v = if Some(*d) == best { BEST } else { *lvl };
+            grid[d.weekday().num_days_from_monday() as usize][week - skip] = Some(v);
         }
     }
 
@@ -991,25 +1098,18 @@ fn calendar_lines(r: &UserReport, mode: &Mode, inner: usize) -> (Vec<Line>, usiz
     for (row, label) in LABELS.iter().enumerate() {
         let mut l = Line::of(mode, Role::Dim, label);
         l.pad(4 - width(label));
-        for cell in &grid[row] {
-            match cell {
+        for slot in &grid[row] {
+            match slot {
+                // Days outside the range fill as empty cells, so every row lines up.
                 None => {
-                    l.pad(1);
+                    let (g, role) = cell(mode, 0);
+                    l.push(mode, role, g);
+                }
+                Some(BEST) => {
+                    l.push(mode, Role::Lead, best_glyph(mode));
                 }
                 Some(lvl) => {
-                    let lvl = (*lvl).min(4) as usize;
-                    // With color, GitHub-style squares on one green ramp; without
-                    // it, the glyph's density carries the level.
-                    let g = match (mode.color(), mode.unicode()) {
-                        (true, true) if lvl > 0 => "■",
-                        (_, true) => UNI[lvl],
-                        (_, false) => ASCII[lvl],
-                    };
-                    let role = if lvl == 0 {
-                        Role::Dim
-                    } else {
-                        Role::Heat(lvl as u8)
-                    };
+                    let (g, role) = cell(mode, *lvl);
                     l.push(mode, role, g);
                 }
             }
@@ -1147,6 +1247,7 @@ mod tests {
                 ],
             ],
             activity: activity(),
+            private: None,
         };
         let mut r = build(
             &data,
@@ -1253,7 +1354,7 @@ mod tests {
     fn activity_is_drawn_in_green_never_red() {
         let r = report();
         let m = Mode::styled(Tier::TrueColor, Glyphs::Unicode, 100);
-        let (cal, _) = calendar_lines(&r, &m, 96);
+        let (cal, _) = calendar_lines(&r, &m, 96, None);
         let counts: Vec<u64> = r.monthly.iter().map(|x| x.contributions).collect();
         let mut text: String = cal.iter().map(|l| l.text.as_str()).collect();
         text.push_str(&month_bars(&m, &counts).text);
@@ -1284,7 +1385,7 @@ mod tests {
     fn month_labels_sit_on_their_week_and_never_touch() {
         for w in [40, 48, 60, 100] {
             let m = Mode::styled(Tier::None, Glyphs::Unicode, w);
-            let (lines, _) = calendar_lines(&report(), &m, w - 4);
+            let (lines, _) = calendar_lines(&report(), &m, w - 4, None);
             let header = &lines[0].text;
             let words: Vec<&str> = header.split_whitespace().collect();
             assert!(
@@ -1299,7 +1400,7 @@ mod tests {
     #[test]
     fn narrow_calendar_keeps_the_latest_weeks() {
         let m = Mode::styled(Tier::None, Glyphs::Unicode, 40);
-        let (lines, shown) = calendar_lines(&report(), &m, 36);
+        let (lines, shown) = calendar_lines(&report(), &m, 36, None);
         assert_eq!(shown, 32);
         assert_eq!(lines.len(), 8);
         assert!(lines.iter().all(|l| l.width <= 36));
@@ -1335,27 +1436,87 @@ mod tests {
         let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
         let out = summary(&r, &m);
         for want in [
-            "@octo",
-            "725 commits · Jan 1 → Dec 31, 2026",
-            "365   days",
+            "github.com/octo",
+            "1,450 contributions · Jan 1 → Dec 31, 2026",
+            "725   commits",
             "pull requests",
+            "new repositories",
             "4   projects contributed to",
-            "new projects",
             "most active day",
-            "152   commits on Aug 21 (best day)",
-            "top projects",
+            "best day · 8 contributions",
+            "top open-source projects",
             "1  octo/rocket",
             "940",
-            "github.com/",
+            "made with devstats · github.com/luongnv89/devstats-cli",
         ] {
             assert!(out.contains(want), "missing {want:?}:\n{out}");
         }
+        assert!(!out.contains("@octo"), "no handle in the header");
+        assert!(!out.contains("Octo Cat"), "no name in the header");
         assert!(!out.contains("dotfiles"), "only the top 3 projects");
         // One fixed width, whatever the terminal: the same screenshot everywhere.
         for line in out.lines() {
             assert_eq!(width(line), SUMMARY_WIDTH, "{line}");
         }
-        assert!(out.lines().count() <= 24, "fits one screen:\n{out}");
+        assert!(out.lines().count() <= 34, "fits one screen:\n{out}");
+    }
+
+    #[test]
+    fn summary_calendar_shows_the_whole_year_and_marks_the_best_day() {
+        let r = report();
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
+        let out = summary(&r, &m);
+        for want in [
+            "Jan",
+            "Dec",
+            "Mon",
+            "Wed",
+            "Fri",
+            "less",
+            "more",
+            "◆ best day",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        assert_eq!(
+            out.matches('◆').count(),
+            2,
+            "one cell and the legend:\n{out}"
+        );
+        assert!(!out.contains("latest weeks"), "a year fits the box");
+        // The best day is the first day with the most contributions (8 on Jan 9).
+        let best = r.highlights.best_day.as_ref().unwrap();
+        assert_eq!((best.date.as_str(), best.count), ("2026-01-09", 8));
+        assert!(out.contains("Jan 9   best day"), "{out}");
+        // Friday row, second week: Jan 9 is a Friday.
+        let fri = out.lines().find(|l| l.contains("Fri ")).unwrap();
+        assert!(fri.contains("◆"), "{fri}");
+        // Days before Jan 1 and after the last day fill in, so the grid is a rectangle.
+        let is_cell = |c: char| "·░▒▓█◆".contains(c);
+        let spans: Vec<(usize, usize)> = out
+            .lines()
+            .filter(|l| l.chars().filter(|c| is_cell(*c)).count() > 40)
+            .map(|l| {
+                let cols: Vec<usize> = l
+                    .chars()
+                    .enumerate()
+                    .filter(|(_, c)| is_cell(*c))
+                    .map(|(i, _)| i)
+                    .collect();
+                (cols[0], *cols.last().unwrap())
+            })
+            .collect();
+        assert_eq!(spans.len(), 7, "{out}");
+        assert!(spans.windows(2).all(|w| w[0] == w[1]), "{spans:?}\n{out}");
+    }
+
+    #[test]
+    fn summary_counts_private_commits_when_scanned() {
+        let mut r = report();
+        r.totals.private_commits = 5_530;
+        r.totals.commits += 5_530;
+        let out = summary(&r, &Mode::styled(Tier::None, Glyphs::Unicode, 120));
+        assert!(out.contains("6,255   commits (5,530 private)"), "{out}");
     }
 
     #[test]
@@ -1390,7 +1551,7 @@ mod tests {
     #[test]
     fn summary_card_on_a_phone_is_borderless_and_fits() {
         let r = report();
-        for w in [40, 49] {
+        for w in [40, 49, 63] {
             let m = Mode::styled(Tier::TrueColor, Glyphs::Unicode, w);
             let out = summary(&r, &m);
             assert!(!out.contains('│'), "{out}");
@@ -1401,9 +1562,13 @@ mod tests {
                 out.contains("a-really-long"),
                 "long names are cut, not dropped"
             );
+            assert!(strip(&out).contains("devstats-cli"), "credit kept: {out}");
         }
+        let narrow = strip(&summary(&r, &Mode::styled(Tier::None, Glyphs::Unicode, 40)));
+        assert!(narrow.contains("latest weeks"), "{narrow}");
         let ascii = summary(&r, &Mode::styled(Tier::None, Glyphs::Ascii, 80));
         assert!(ascii.chars().all(|c| (c as u32) < 0x80), "{ascii}");
+        assert!(ascii.contains("@ best day"), "{ascii}");
     }
 
     #[test]

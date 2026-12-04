@@ -10,7 +10,9 @@ use chrono::{Datelike, Duration, NaiveDate, Utc};
 use serde::Serialize;
 
 use crate::cli::Period;
-use crate::github::user::{Calendar, OwnedRepo, Profile, RepoActivity, SearchCounts};
+use crate::github::user::{
+    Calendar, OwnedRepo, PrivateCommits, Profile, RepoActivity, SearchCounts,
+};
 
 /// Repositories whose languages are read (the most recently pushed ones).
 pub const LANGUAGE_REPOS: usize = 20;
@@ -36,7 +38,7 @@ pub struct UserReport {
     pub top_repos: Vec<RepoSummary>,
     /// Short achievements and observations, devstats.info's insight rules.
     pub insights: Vec<Insight>,
-    /// Repositories the user contributed to (any owner), most contributions first.
+    /// Public repositories the user contributed to (any owner), most contributions first.
     pub top_projects: Vec<Project>,
     pub power: Power,
     pub notes: Vec<String>,
@@ -81,7 +83,18 @@ pub struct UserTotals {
     pub contributions: u64,
     /// Contributions to private repositories (included in `contributions`).
     pub private_contributions: u64,
+    /// `public_commits` + `private_commits`.
     pub commits: u64,
+    /// Commits the contribution calendar counts (public repositories).
+    pub public_commits: u64,
+    /// Commits counted in the private repositories the token can read; 0 when they
+    /// were not scanned (see `private_scanned`).
+    pub private_commits: u64,
+    /// Whether private repositories were scanned: only with the user's own token,
+    /// and not with --public-only.
+    pub private_scanned: bool,
+    /// Private repositories scanned for commits.
+    pub private_repos_scanned: usize,
     /// Pull requests opened (Search API).
     pub prs: u64,
     /// Pull requests merged in the range.
@@ -99,9 +112,10 @@ pub struct UserTotals {
     pub forks: u64,
     /// Own repositories counted for stars and forks.
     pub repos_owned: usize,
-    /// Own repositories created in the range.
+    /// Own repositories created in the range (private ones too, when scanned).
     pub repos_created: usize,
-    /// Repositories (any owner) with at least one commit, PR, issue or review by the user.
+    /// Repositories (any owner) with at least one commit, PR, issue or review by the
+    /// user, plus the private repositories with a commit by them, when scanned.
     pub projects: usize,
 }
 
@@ -221,6 +235,8 @@ pub struct UserData {
     /// Bytes per language for each repository in `language_repos`.
     pub languages: Vec<Vec<(String, u64)>>,
     pub activity: RepoActivity,
+    /// Commits in private repositories, when the token is the user's own.
+    pub private: Option<PrivateCommits>,
 }
 
 pub struct Options {
@@ -272,10 +288,33 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
     let p = &data.profile;
     let cal = &data.calendar;
     let days = calendar_days(&cal.days);
+    // Private repositories the calendar already counted (GitHub named them) are not
+    // counted twice.
+    let private: Vec<(&String, u64)> = data
+        .private
+        .iter()
+        .flat_map(|p| p.by_repo.iter())
+        .filter(|(name, _)| {
+            data.activity
+                .projects
+                .get(*name)
+                .is_none_or(|p| p.commits == 0)
+        })
+        .map(|(name, n)| (name, *n))
+        .collect();
+    let private_commits: u64 = private.iter().map(|(_, n)| n).sum();
+    let private_projects = private
+        .iter()
+        .filter(|(name, _)| !data.activity.projects.contains_key(*name))
+        .count();
     let totals = UserTotals {
         contributions: cal.total,
         private_contributions: cal.restricted,
-        commits: cal.commits,
+        commits: cal.commits + private_commits,
+        public_commits: cal.commits,
+        private_commits,
+        private_scanned: data.private.is_some(),
+        private_repos_scanned: data.private.as_ref().map_or(0, |p| p.repos_scanned),
         prs: data.search.prs,
         prs_merged: data.search.prs_merged,
         prs_reviewed: data.search.prs_reviewed,
@@ -289,8 +328,9 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
             .repos
             .iter()
             .filter(|r| r.created.is_some_and(|c| c >= o.since && c <= o.until))
-            .count(),
-        projects: data.activity.projects.len(),
+            .count()
+            + data.private.as_ref().map_or(0, |p| p.repos_created),
+        projects: data.activity.projects.len() + private_projects,
     };
     let monthly = monthly(&cal.days, o.since, o.until);
     let mut highlights = highlights(&cal.days, &monthly, o);
@@ -328,12 +368,20 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
     if data.activity.truncated {
         notes.push("A month had more than 100 repositories with contributions; GitHub lists only 100, so projects and commits per day may be slightly low.".into());
     }
-    if cal.restricted > 0 {
-        notes.push(format!(
-            "{} of the contributions were to private repositories; GitHub shows them only as a count.",
-            crate::output::table::thousands(cal.restricted)
-        ));
+    let n = crate::output::table::thousands;
+    match &data.private {
+        Some(p) => notes.push(format!(
+            "Commits include {} in private repositories: devstats scanned the {} private repositories this token can read that were pushed in the range, counting the user's commits on each default branch. Repositories the token cannot read are missing.",
+            n(private_commits),
+            n(p.repos_scanned as u64)
+        )),
+        None if cal.restricted > 0 => notes.push(format!(
+            "{} of the contributions were to private repositories; GitHub shows them only as a count, so commits cover public repositories. Run with the user's own token to count private commits too.",
+            n(cal.restricted)
+        )),
+        None => {}
     }
+    notes.push("Top projects are public repositories, so the card names no private ones.".into());
     UserReport {
         tool: "devstats",
         version: env!("CARGO_PKG_VERSION"),
@@ -555,11 +603,12 @@ pub fn languages(per_repo: &[Vec<(String, u64)>]) -> Vec<Language> {
 /// Projects kept in the report.
 const TOP_PROJECTS: usize = 10;
 
-/// Repositories by contributions (commits, PRs, issues, reviews), then by name.
+/// Public repositories by contributions (commits, PRs, issues, reviews), then by name.
 pub fn top_projects(a: &RepoActivity) -> Vec<Project> {
     let mut out: Vec<Project> = a
         .projects
         .iter()
+        .filter(|(_, p)| !p.private)
         .map(|(name, p)| Project {
             name: name.clone(),
             html_url: if p.url.is_empty() {
@@ -882,17 +931,67 @@ mod tests {
         a.projects.insert("me/big".into(), counts(50, 1));
         a.projects.insert("org/prs".into(), counts(0, 60));
         a.projects.insert("me/tiny".into(), counts(1, 0));
+        a.projects.insert(
+            "me/secret".into(),
+            ProjectCounts {
+                private: true,
+                ..counts(500, 0)
+            },
+        );
         a.commits_per_day.insert(d("2026-03-01"), 9);
         a.commits_per_day.insert(d("2026-03-05"), 12);
         a.commits_per_day.insert(d("2026-03-09"), 12);
         let top = top_projects(&a);
         let names: Vec<_> = top.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["org/prs", "me/big", "me/tiny"]);
+        assert_eq!(names, ["org/prs", "me/big", "me/tiny"], "no private repos");
         assert_eq!(top[1].contributions, 51);
         assert_eq!(top[0].html_url, "https://github.com/org/prs");
         let best = most_commits_day(&a).unwrap();
         assert_eq!((best.date.as_str(), best.count), ("2026-03-05", 12));
         assert!(most_commits_day(&RepoActivity::default()).is_none());
+    }
+
+    #[test]
+    fn private_commits_add_up_without_counting_a_repository_twice() {
+        use crate::github::user::ProjectCounts;
+        let mut activity = RepoActivity::default();
+        // GitHub named this private repository, so the calendar already counts it.
+        activity.projects.insert(
+            "me/known".into(),
+            ProjectCounts {
+                private: true,
+                commits: 4,
+                ..ProjectCounts::default()
+            },
+        );
+        let private = PrivateCommits {
+            repos_scanned: 3,
+            by_repo: [("me/known".to_string(), 4), ("me/hidden".to_string(), 6)].into(),
+            repos_created: 2,
+        };
+        let data = |private: Option<PrivateCommits>| UserData {
+            profile: Profile::default(),
+            calendar: Calendar {
+                commits: 10,
+                ..Calendar::default()
+            },
+            search: SearchCounts::default(),
+            repos: vec![],
+            languages: vec![],
+            activity: activity.clone(),
+            private,
+        };
+        let o = opts("2026-01-01", "2026-12-31", "2026-12-31");
+        let t = build(&data(Some(private)), &o).totals;
+        assert_eq!(
+            (t.commits, t.public_commits, t.private_commits),
+            (16, 10, 6)
+        );
+        assert_eq!((t.projects, t.repos_created), (2, 2));
+        assert!(t.private_scanned);
+        let t = build(&data(None), &o).totals;
+        assert_eq!((t.commits, t.private_commits, t.projects), (10, 0, 1));
+        assert!(!t.private_scanned);
     }
 
     #[test]

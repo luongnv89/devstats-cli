@@ -136,6 +136,10 @@ impl DateRange {
 }
 
 fn execute(cli: &Cli, ui: Arc<Reporter>, out_mode: Mode) -> Result<()> {
+    if cli.public_only && cli.user.is_none() {
+        return Err(AppError::usage("--public-only works only with --user")
+            .hint("profile a user with: devstats --user LOGIN --public-only"));
+    }
     if cli.full && cli.user.is_none() {
         return Err(AppError::usage("--full works only with --user")
             .hint("profile a user with: devstats --user LOGIN --full"));
@@ -310,8 +314,14 @@ fn collect_user(
         &login,
         "reading contributions, pull requests and repositories",
     );
-    let (calendar, search, activity, repos) = std::thread::scope(|s| {
+    let (calendar, search, activity, repos, private) = std::thread::scope(|s| {
         let cal = s.spawn(|| github::user::calendar(client, &login, since, until));
+        let private = s.spawn(|| {
+            if cli.public_only {
+                return Ok(None);
+            }
+            github::user::private_commits(client, &login, since, until, cli.jobs as usize)
+        });
         let srch = s.spawn(|| github::user::search_counts(client, &login, since, until));
         let act = s
             .spawn(|| github::user::repo_activity(client, &login, since, until, cli.jobs as usize));
@@ -331,6 +341,7 @@ fn collect_user(
             srch.join().unwrap_or_else(|_| Err(crashed())),
             act.join().unwrap_or_else(|_| Err(crashed())),
             repos,
+            private.join().unwrap_or_else(|_| Err(crashed())),
         )
     });
     let (repos, languages) = repos?;
@@ -342,6 +353,7 @@ fn collect_user(
             activity: activity?,
             repos,
             languages,
+            private: private?,
         },
         opts,
     )))

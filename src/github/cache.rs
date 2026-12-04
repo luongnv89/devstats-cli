@@ -67,6 +67,7 @@ impl Cache {
             status: v["status"].as_u64()? as u16,
             body: v["body"].clone(),
             next: v["next"].as_str().map(str::to_string),
+            last: v["last"].as_u64(),
         })
     }
 
@@ -77,7 +78,7 @@ impl Cache {
         }
         let entry = json!({
             "url": url, "fp": self.fingerprint, "t": now(),
-            "status": r.status, "next": r.next, "body": r.body
+            "status": r.status, "next": r.next, "last": r.last, "body": r.body
         });
         let path = self.path(url);
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
@@ -146,13 +147,14 @@ mod tests {
             status: 200,
             body: json!([1, 2]),
             next: Some("https://x/2".into()),
+            last: Some(7),
         };
         assert!(c.get("https://x/1").is_none());
         c.put("https://x/1", &r);
         let got = c.get("https://x/1").unwrap();
         assert_eq!(
-            (got.status, got.body, got.next),
-            (200, json!([1, 2]), Some("https://x/2".into()))
+            (got.status, got.body, got.next, got.last),
+            (200, json!([1, 2]), Some("https://x/2".into()), Some(7))
         );
         let expired = Cache {
             dir: dir.path().to_path_buf(),
@@ -178,6 +180,7 @@ mod tests {
             status: 200,
             body: json!(["private"]),
             next: None,
+            last: None,
         };
         a.put(url, &r);
         assert!(anon.get(url).is_none());
@@ -207,6 +210,7 @@ mod tests {
             status: 200,
             body: json!([]),
             next: None,
+            last: None,
         };
         c.put("https://x/1", &r);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;

@@ -56,6 +56,8 @@ const SERIES: [(u8, u8, u8); 6] = [
     (0x5b, 0x74, 0xff),
     (0x8a, 0x8f, 0x98),
 ];
+/// A calendar day with no contributions: a gray square, as on GitHub.
+const HEAT_EMPTY: (u8, u8, u8) = (0x2d, 0x33, 0x3b);
 const HEAT: [(u8, u8, u8); 4] = [
     (0x2f, 0x6f, 0x45),
     (0x3a, 0x9a, 0x5a),
@@ -140,6 +142,7 @@ pub fn style(role: Role, tier: Tier) -> Style {
         Role::Lead => s
             .fg_color(rgb(tier, LEAD, AnsiColor::BrightCyan))
             .effects(Effects::BOLD),
+        Role::Heat(0) => s.fg_color(rgb(tier, HEAT_EMPTY, AnsiColor::BrightBlack)),
         Role::Heat(level) => {
             let i = (level.clamp(1, 4) - 1) as usize;
             let basic = if i < 2 {

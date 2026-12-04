@@ -55,6 +55,10 @@ pub struct Cli {
     #[arg(long)]
     pub full: bool,
 
+    /// With --user: leave private repositories out. By default, when the token is the user's own, their commits in the private repositories it can read are counted too
+    #[arg(long)]
+    pub public_only: bool,
+
     /// Also write a self-contained HTML report [default: devstats-report.html]. Put it after the TARGETs, or use --html=PATH
     #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "devstats-report.html")]
     pub html: Option<PathBuf>,

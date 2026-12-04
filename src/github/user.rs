@@ -203,6 +203,8 @@ fn merge_window(cal: &mut Calendar, c: &Value, start: NaiveDate, end: NaiveDate)
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectCounts {
     pub url: String,
+    /// A private repository (GitHub names one only to a token that can read it).
+    pub private: bool,
     pub commits: u64,
     pub prs: u64,
     pub issues: u64,
@@ -230,17 +232,17 @@ const ACTIVITY_QUERY: &str = "query($login: String!, $from: DateTime!, $to: Date
   user(login: $login) {
     contributionsCollection(from: $from, to: $to) {
       commitContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url }
+        repository { nameWithOwner url isPrivate }
         contributions(first: 100) { totalCount pageInfo { hasNextPage } nodes { occurredAt commitCount } }
       }
       pullRequestContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url } contributions(first: 1) { totalCount }
+        repository { nameWithOwner url isPrivate } contributions(first: 1) { totalCount }
       }
       issueContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url } contributions(first: 1) { totalCount }
+        repository { nameWithOwner url isPrivate } contributions(first: 1) { totalCount }
       }
       pullRequestReviewContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url } contributions(first: 1) { totalCount }
+        repository { nameWithOwner url isPrivate } contributions(first: 1) { totalCount }
       }
     }
   }
@@ -335,6 +337,7 @@ pub fn merge_activity(out: &mut RepoActivity, c: &Value, start: NaiveDate, end: 
                     .unwrap_or_default()
                     .to_string();
             }
+            p.private |= e["repository"]["isPrivate"].as_bool() == Some(true);
             let n = e["contributions"]["totalCount"].as_u64().unwrap_or(0);
             match kind {
                 0 => p.commits += n,
@@ -354,6 +357,121 @@ pub fn merge_activity(out: &mut RepoActivity, c: &Value, start: NaiveDate, end: 
                 let day = day.clamp(start, end);
                 *out.commits_per_day.entry(day).or_default() +=
                     node["commitCount"].as_u64().unwrap_or(0);
+            }
+        }
+    }
+}
+
+/// The user's commits in private repositories, counted one repository at a time.
+///
+/// GitHub's contribution calendar reports private contributions only as a number
+/// (`restrictedContributionsCount`), even to the user's own token. When the token
+/// belongs to the user, devstats lists the private repositories it can read and counts
+/// the user's commits on each one's default branch, the commits the calendar counts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PrivateCommits {
+    /// Private repositories (forks left out) pushed in the range and scanned.
+    pub repos_scanned: usize,
+    /// Commits per private repository (`owner/name`), only those with at least one.
+    pub by_repo: std::collections::BTreeMap<String, u64>,
+    /// Private repositories the user owns and created in the range (forks left out).
+    pub repos_created: usize,
+}
+
+/// Count the user's commits in the private repositories the token can read.
+/// `Ok(None)` when the token is not the user's own (GitHub would show another
+/// user's private work only as a count) or cannot list private repositories.
+pub fn private_commits(
+    client: &Client,
+    login: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+    jobs: usize,
+) -> Result<Option<PrivateCommits>> {
+    if !client.has_token() {
+        return Ok(None);
+    }
+    let me = client.get("/user")?;
+    let viewer = me.body["login"].as_str().unwrap_or_default();
+    if me.status != 200 || !viewer.eq_ignore_ascii_case(login) {
+        client.ui.debug(&format!(
+            "private repositories: the token is not {login}'s own ({}); skipped",
+            me.status
+        ));
+        return Ok(None);
+    }
+    let path = "/user/repos?visibility=private&affiliation=owner,collaborator,organization_member&per_page=100";
+    let items = match client.get_all(path)? {
+        Pages::All(items) => items,
+        Pages::Stopped { url, resp } => {
+            client.ui.debug(&format!(
+                "private repositories: {url} returned {}; skipped",
+                resp.status
+            ));
+            return Ok(None);
+        }
+    };
+    let mut out = PrivateCommits::default();
+    let mut scan: Vec<String> = Vec::new();
+    for v in &items {
+        let Some(full) = v["full_name"].as_str() else {
+            continue;
+        };
+        if v["fork"].as_bool() == Some(true) || v["private"].as_bool() == Some(false) {
+            continue;
+        }
+        let created = date(&v["created_at"]);
+        let owned = v["owner"]["login"]
+            .as_str()
+            .is_some_and(|o| o.eq_ignore_ascii_case(login));
+        if owned && created.is_some_and(|c| c >= from && c <= to) {
+            out.repos_created += 1;
+        }
+        let pushed = date(&v["pushed_at"]);
+        if pushed.is_some_and(|p| p >= from) && created.is_none_or(|c| c <= to) {
+            scan.push(full.to_string());
+        }
+    }
+    scan.sort();
+    out.repos_scanned = scan.len();
+    let counts = par_map(&scan, jobs, |full| {
+        repo_commits(client, full, login, from, to)
+    })?;
+    for (full, n) in scan.into_iter().zip(counts) {
+        if n > 0 {
+            out.by_repo.insert(full, n);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The user's commits on one repository's default branch in `from..=to`: one request
+/// with `per_page=1`, read from the `rel="last"` page number. A repository that
+/// cannot be read (empty, blocked, gone) counts 0.
+fn repo_commits(
+    client: &Client,
+    full: &str,
+    login: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<u64> {
+    let query = format!("author={login}&since={from}T00:00:00Z&until={to}T23:59:59Z");
+    let r = client.get(&format!("/repos/{full}/commits?{query}&per_page=1"))?;
+    if r.status != 200 {
+        client
+            .ui
+            .debug(&format!("no commits read from {full} ({})", r.status));
+        return Ok(0);
+    }
+    let first = r.body.as_array().map_or(0, |a| a.len() as u64);
+    match (r.last, &r.next) {
+        (Some(n), _) => Ok(n),
+        (None, None) => Ok(first),
+        // A next page without a last one: walk the list instead.
+        (None, Some(_)) => {
+            match client.get_all(&format!("/repos/{full}/commits?{query}&per_page=100"))? {
+                Pages::All(items) => Ok(items.len() as u64),
+                Pages::Stopped { .. } => Ok(first),
             }
         }
     }
@@ -530,6 +648,7 @@ mod tests {
         assert_eq!(a.projects["c/z"].prs, 4);
         assert_eq!(a.commits_per_day[&d("2026-03-02")], 14);
         assert!(!a.truncated);
+        assert!(!a.projects["a/x"].private);
     }
 
     #[test]

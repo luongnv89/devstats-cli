@@ -177,6 +177,15 @@ fn json_report_has_the_wrapped_stats() {
     let t = &r["totals"];
     assert_eq!(t["contributions"], 19, "the 2025 day is outside the year");
     assert_eq!(t["commits"], 12);
+    assert_eq!(t["public_commits"], 12);
+    assert_eq!(
+        (
+            t["private_commits"].as_u64(),
+            t["private_scanned"].as_bool()
+        ),
+        (Some(0), Some(false)),
+        "the token is not octo's own"
+    );
     assert_eq!(t["private_contributions"], 4);
     assert_eq!(
         (
@@ -283,14 +292,18 @@ fn table_tsv_and_html_outputs() {
     };
     let summary = card(&[]);
     for want in [
-        "@octo",
-        "projects contributed to",
-        "commits on Mar 3 (best day)",
-        "1  octo/rocket",
         "github.com/octo",
+        "19 contributions",
+        "projects contributed to",
+        "Mar 4   best day · 6 contributions",
+        "◆ best day Mar 4 (6)",
+        "top open-source projects",
+        "1  octo/rocket",
+        "made with devstats",
     ] {
         assert!(summary.contains(want), "missing {want}:\n{summary}");
     }
+    assert!(!summary.contains("@octo"), "no handle in the header");
     assert!(
         !summary.contains("power level"),
         "the summary is the default"
@@ -411,4 +424,120 @@ fn user_conflicts_with_org_only_flags_and_year_with_period() {
         .args(["--user", "octo", "--year", "2007"])
         .assert()
         .code(2);
+}
+
+/// The token is octo's own: devstats lists the private repositories it can read and
+/// counts octo's commits on each (one request each, from the `rel="last"` page).
+fn mock_private(server: &mut ServerGuard) -> Vec<mockito::Mock> {
+    let repo = |full: &str, owner: &str, fork: bool, created: &str, pushed: &str| {
+        json!({
+            "full_name": full, "private": true, "fork": fork, "owner": {"login": owner},
+            "created_at": format!("{created}T00:00:00Z"), "pushed_at": format!("{pushed}T00:00:00Z")
+        })
+    };
+    let commits = |server: &mut ServerGuard, full: &str, last: Option<u64>, items: usize| {
+        let mut m = server
+            .mock("GET", path(&format!("/repos/{full}/commits")))
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("author".into(), "octo".into()),
+                Matcher::UrlEncoded("per_page".into(), "1".into()),
+                Matcher::UrlEncoded("since".into(), "2026-01-01T00:00:00Z".into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json");
+        if let Some(n) = last {
+            let base = format!(
+                "{}/repos/{full}/commits?author=octo&per_page=1",
+                server.url()
+            );
+            m = m.with_header(
+                "link",
+                &format!(r#"<{base}&page=2>; rel="next", <{base}&page={n}>; rel="last""#),
+            );
+        }
+        m.with_body(json!(vec![json!({"sha": "x"}); items]).to_string())
+            .create()
+    };
+    vec![
+        json_mock(server, "/user", 200, json!({"login": "Octo"})),
+        server
+            .mock("GET", path("/user/repos"))
+            .match_query(Matcher::UrlEncoded("visibility".into(), "private".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!([
+                    repo("octo/secret", "octo", false, "2026-04-01", "2026-09-01"),
+                    repo("acme/internal", "acme", false, "2020-01-01", "2026-05-01"),
+                    repo("octo/one", "octo", false, "2025-01-01", "2026-02-01"),
+                    repo("octo/stale", "octo", false, "2020-01-01", "2024-01-01"),
+                    repo("octo/fork", "octo", true, "2026-02-01", "2026-06-01"),
+                    repo("octo/empty", "octo", false, "2026-07-01", "2026-07-01"),
+                ])
+                .to_string(),
+            )
+            .create(),
+        commits(server, "octo/secret", Some(37), 1),
+        commits(server, "acme/internal", Some(5), 1),
+        commits(server, "octo/one", None, 1),
+        json_mock(
+            server,
+            "/repos/octo/empty/commits",
+            409,
+            json!({"message": "Git Repository is empty."}),
+        ),
+    ]
+}
+
+#[test]
+fn own_token_counts_commits_in_private_repositories() {
+    let mut server = mockito::Server::new();
+    let _m = mock_octo(&mut server);
+    let _p = mock_private(&mut server);
+    let r = run(&server, &[]);
+    let t = &r["totals"];
+    assert_eq!(t["private_scanned"], true);
+    assert_eq!(
+        t["private_repos_scanned"], 4,
+        "not the stale repo or the fork"
+    );
+    assert_eq!(
+        t["private_commits"], 43,
+        "37 + 5 + 1; the empty repo counts 0"
+    );
+    assert_eq!(t["public_commits"], 12);
+    assert_eq!(t["commits"], 55);
+    assert_eq!(t["projects"], 6, "3 public + 3 private with commits");
+    assert_eq!(
+        t["repos_created"], 5,
+        "3 public + octo/secret + octo/empty; not acme's or the fork"
+    );
+    let names: Vec<_> = r["top_projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"octo/secret"), "top projects stay public");
+    assert!(r["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n.as_str().unwrap().contains("43 in private repositories")));
+
+    // --public-only leaves them out.
+    let r = run(&server, &["--public-only"]);
+    assert_eq!(r["totals"]["commits"], 12);
+    assert_eq!(r["totals"]["private_scanned"], false);
+}
+
+#[test]
+fn public_only_needs_user() {
+    devstats()
+        .args(["acme", "--public-only", "--api-url", "http://127.0.0.1:9"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "--public-only works only with --user",
+        ));
 }
