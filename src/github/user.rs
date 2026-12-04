@@ -5,7 +5,7 @@
 use chrono::{Duration, NaiveDate};
 use serde_json::{json, Value};
 
-use super::{encode_query, stats::par_map, unexpected, Client, Pages};
+use super::{encode_query, stats::par_map, unexpected, Client, Pages, Resp};
 use crate::error::{AppError, Result};
 
 #[derive(Debug, Clone, Default)]
@@ -142,29 +142,89 @@ pub fn year_windows(from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, NaiveDate
     out
 }
 
-/// The contribution calendar for `from..=to`, one GraphQL query per year.
+/// Shortest window a timed-out contributions query is split down to.
+const MIN_SPLIT_DAYS: i64 = 7;
+
+/// Whether GitHub gave up on a contributions query because it was too heavy to
+/// finish: a 502/503/504, or a 200 carrying GitHub's generic "Something went wrong"
+/// (or a timeout) error, or a 200 with no collection and no error. Very active
+/// accounts (hundreds of thousands of contributions a year) hit this; a shorter
+/// window goes through.
+pub fn timed_out(r: &Resp) -> bool {
+    if matches!(r.status, 502..=504) {
+        return true;
+    }
+    if r.status != 200 {
+        return false;
+    }
+    if let Some(msg) = r.body["errors"][0]["message"].as_str() {
+        let m = msg.to_lowercase();
+        return m.contains("something went wrong")
+            || m.contains("timeout")
+            || m.contains("timed out");
+    }
+    r.body["data"]["user"]["contributionsCollection"].is_null()
+}
+
+/// Run a contributions `query` for `start..=end` and return each window's
+/// `contributionsCollection`. While GitHub times out, the window is split in
+/// halves (down to MIN_SPLIT_DAYS), so a heavy year becomes several lighter queries.
+fn collections(
+    client: &Client,
+    query: &str,
+    login: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Result<Vec<(Value, NaiveDate, NaiveDate)>> {
+    let vars = json!({
+        "login": login,
+        "from": format!("{start}T00:00:00Z"),
+        "to": format!("{end}T23:59:59Z"),
+    });
+    let r = client.graphql(query, vars)?;
+    if timed_out(&r) {
+        let days = (end - start).num_days() + 1;
+        if days <= MIN_SPLIT_DAYS {
+            return Err(AppError::runtime(format!(
+                "GitHub timed out counting {login}'s contributions for {start} → {end}"
+            ))
+            .hint("GitHub's API struggles with very active accounts; run again in a few minutes, or pick a shorter range with --since/--until"));
+        }
+        let mid = start + Duration::days(days / 2 - 1);
+        client.ui.debug(&format!(
+            "GitHub timed out on {start} → {end}; splitting it at {mid}"
+        ));
+        let mut out = collections(client, query, login, start, mid)?;
+        out.extend(collections(
+            client,
+            query,
+            login,
+            mid + Duration::days(1),
+            end,
+        )?);
+        return Ok(out);
+    }
+    if r.status != 200 {
+        return Err(unexpected("the GraphQL API", &r));
+    }
+    if let Some(msg) = r.body["errors"][0]["message"].as_str() {
+        return Err(AppError::runtime(format!("GitHub GraphQL error: {msg}")));
+    }
+    Ok(vec![(
+        r.body["data"]["user"]["contributionsCollection"].clone(),
+        start,
+        end,
+    )])
+}
+
+/// The contribution calendar for `from..=to`, one GraphQL query per year (more
+/// when GitHub times out on a very active account).
 pub fn calendar(client: &Client, login: &str, from: NaiveDate, to: NaiveDate) -> Result<Calendar> {
     let mut cal = Calendar::default();
     for (start, end) in year_windows(from, to) {
-        let vars = json!({
-            "login": login,
-            "from": format!("{start}T00:00:00Z"),
-            "to": format!("{end}T23:59:59Z"),
-        });
-        let r = client.graphql(CALENDAR_QUERY, vars)?;
-        if r.status != 200 {
-            return Err(unexpected("the GraphQL API", &r));
+        for (c, s, e) in collections(client, CALENDAR_QUERY, login, start, end)? {
+            merge_window(&mut cal, &c, s, e);
         }
-        if let Some(msg) = r.body["errors"][0]["message"].as_str() {
-            return Err(AppError::runtime(format!("GitHub GraphQL error: {msg}")));
-        }
-        let c = &r.body["data"]["user"]["contributionsCollection"];
-        if c.is_null() {
-            return Err(AppError::runtime(format!(
-                "GitHub returned no contribution calendar for '{login}'"
-            )));
-        }
-        merge_window(&mut cal, c, start, end);
     }
     Ok(cal)
 }
@@ -284,7 +344,8 @@ pub fn local_day(occurred_at: &str) -> Option<NaiveDate> {
 }
 
 /// Per-repository contributions and commits per day for `from..=to`, one GraphQL
-/// query per calendar month so no list outgrows GitHub's limit of 100 entries.
+/// query per calendar month so no list outgrows GitHub's limit of 100 entries
+/// (more when GitHub times out on a very active account).
 pub fn repo_activity(
     client: &Client,
     login: &str,
@@ -293,24 +354,12 @@ pub fn repo_activity(
     jobs: usize,
 ) -> Result<RepoActivity> {
     let months = month_windows(from, to);
-    let bodies = par_map(&months, jobs, |&(start, end)| {
-        let vars = json!({
-            "login": login,
-            "from": format!("{start}T00:00:00Z"),
-            "to": format!("{end}T23:59:59Z"),
-        });
-        let r = client.graphql(ACTIVITY_QUERY, vars)?;
-        if r.status != 200 {
-            return Err(unexpected("the GraphQL API", &r));
-        }
-        if let Some(msg) = r.body["errors"][0]["message"].as_str() {
-            return Err(AppError::runtime(format!("GitHub GraphQL error: {msg}")));
-        }
-        Ok(r.body["data"]["user"]["contributionsCollection"].clone())
+    let windows = par_map(&months, jobs, |&(start, end)| {
+        collections(client, ACTIVITY_QUERY, login, start, end)
     })?;
     let mut out = RepoActivity::default();
-    for (body, &(start, end)) in bodies.iter().zip(&months) {
-        merge_activity(&mut out, body, start, end);
+    for (body, start, end) in windows.iter().flatten() {
+        merge_activity(&mut out, body, *start, *end);
     }
     Ok(out)
 }
@@ -676,5 +725,43 @@ mod tests {
             (5, 2, 1, 1)
         );
         assert_eq!(cal.restricted, 7);
+    }
+
+    #[test]
+    fn timed_out_spots_github_giving_up_on_a_heavy_query() {
+        use super::Resp;
+        let resp = |status: u16, body: Value| Resp {
+            status,
+            body,
+            next: None,
+            last: None,
+        };
+        let ok =
+            json!({"data": {"user": {"contributionsCollection": {"totalCommitContributions": 1}}}});
+        assert!(!timed_out(&resp(200, ok)));
+        assert!(timed_out(&resp(502, Value::Null)));
+        assert!(timed_out(&resp(504, Value::Null)));
+        assert!(
+            !timed_out(&resp(500, Value::Null)),
+            "a plain 500 is not a timeout"
+        );
+        assert!(!timed_out(&resp(401, Value::Null)));
+        let err = |m: &str| json!({"errors": [{"message": m}]});
+        assert!(timed_out(&resp(
+            200,
+            err("Something went wrong while executing your query on 2026-12-04T10:46:53Z.")
+        )));
+        assert!(timed_out(&resp(200, err("Query timeout"))));
+        assert!(!timed_out(&resp(
+            200,
+            err("Could not resolve to a User with the login of 'nobody'.")
+        )));
+        assert!(
+            timed_out(&resp(
+                200,
+                json!({"data": {"user": {"contributionsCollection": null}}})
+            )),
+            "a 200 with no collection and no error"
+        );
     }
 }

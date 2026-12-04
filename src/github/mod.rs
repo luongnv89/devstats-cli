@@ -102,7 +102,13 @@ impl Client {
             Some(b) => format!("POST {url}\n{b}"),
             None => url.to_string(),
         };
-        if let Some(hit) = self.cache.as_ref().and_then(|c| c.get(&key)) {
+        // A GraphQL error comes back as a 200; older versions cached it, so skip those.
+        if let Some(hit) = self
+            .cache
+            .as_ref()
+            .and_then(|c| c.get(&key))
+            .filter(|h| h.body["errors"].is_null())
+        {
             self.ui
                 .debug(&format!("{method} {url} → {} (cached)", hit.status));
             return Ok(hit);
@@ -197,7 +203,10 @@ impl Client {
                 );
                 continue;
             }
-            if status >= 500 && attempt < 4 {
+            // A GraphQL 5xx is usually a query too heavy to finish in time: retry it
+            // once, then let the caller split it (see user::collections).
+            let max_attempts = if method == "POST" { 2 } else { 4 };
+            if status >= 500 && attempt < max_attempts {
                 self.ui
                     .debug(&format!("server error {status} on {url}; retrying"));
                 std::thread::sleep(self.backoff * attempt);
@@ -213,7 +222,7 @@ impl Client {
                 next,
                 last,
             };
-            if status == 200 {
+            if status == 200 && resp.body["errors"].is_null() {
                 if let Some(c) = &self.cache {
                     c.put(&key, &resp);
                 }

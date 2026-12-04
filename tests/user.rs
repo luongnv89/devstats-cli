@@ -541,3 +541,235 @@ fn public_only_needs_user() {
             "--public-only works only with --user",
         ));
 }
+
+/// Mocks for `--user octo` minus the GraphQL queries: profile, search counts, no repositories.
+fn mock_octo_rest(server: &mut ServerGuard) -> Vec<mockito::Mock> {
+    vec![
+        json_mock(
+            server,
+            "/users/octo",
+            200,
+            json!({"login": "octo", "type": "User", "html_url": "https://github.com/octo"}),
+        ),
+        json_mock(
+            server,
+            "/search/issues",
+            200,
+            json!({"total_count": 0, "incomplete_results": false, "items": []}),
+        ),
+        json_mock(server, "/users/octo/repos", 200, json!([])),
+    ]
+}
+
+/// A GraphQL mock for one exact `from..=to` window of the query that names `field`.
+fn window_mock(
+    server: &mut ServerGuard,
+    field: &str,
+    from: &str,
+    to: &str,
+    status: usize,
+    body: Value,
+) -> mockito::Mock {
+    server
+        .mock("POST", "/graphql")
+        .match_body(Matcher::AllOf(vec![
+            Matcher::Regex(field.into()),
+            Matcher::PartialJson(json!({"variables": {
+                "login": "octo",
+                "from": format!("{from}T00:00:00Z"),
+                "to": format!("{to}T23:59:59Z"),
+            }})),
+        ]))
+        .with_status(status)
+        .with_header("content-type", "application/json")
+        .with_body(body.to_string())
+        .create()
+}
+
+fn calendar_body(days: &[(&str, u64)], commits: u64) -> Value {
+    let days: Vec<Value> = days
+        .iter()
+        .map(|(d, n)| json!({"date": d, "contributionCount": n}))
+        .collect();
+    json!({"data": {"user": {"contributionsCollection": {
+        "contributionCalendar": {"totalContributions": 0, "weeks": [{"contributionDays": days}]},
+        "totalCommitContributions": commits,
+        "totalIssueContributions": 0,
+        "totalPullRequestContributions": 0,
+        "totalPullRequestReviewContributions": 0,
+        "restrictedContributionsCount": 0
+    }}}})
+}
+
+fn empty_activity() -> Value {
+    json!({"data": {"user": {"contributionsCollection": {
+        "commitContributionsByRepository": [],
+        "pullRequestContributionsByRepository": [],
+        "issueContributionsByRepository": [],
+        "pullRequestReviewContributionsByRepository": []
+    }}}})
+}
+
+fn something_went_wrong() -> Value {
+    json!({"errors": [{"message": "Something went wrong while executing your query on 2026-12-04T10:46:53Z. Please include `D58F:244BCA` when reporting this issue."}]})
+}
+
+#[test]
+fn a_query_github_times_out_on_is_split_into_halves() {
+    let mut server = mockito::Server::new();
+    let _rest = mock_octo_rest(&mut server);
+    // Calendar: the 20-day window fails with GitHub's generic error; its halves work.
+    let cal_whole = window_mock(
+        &mut server,
+        "contributionCalendar",
+        "2026-01-01",
+        "2026-01-20",
+        200,
+        something_went_wrong(),
+    )
+    .expect(1);
+    let _cal_a = window_mock(
+        &mut server,
+        "contributionCalendar",
+        "2026-01-01",
+        "2026-01-10",
+        200,
+        calendar_body(
+            &[("2025-12-31", 99), ("2026-01-02", 4), ("2026-01-10", 6)],
+            7,
+        ),
+    );
+    let _cal_b = window_mock(
+        &mut server,
+        "contributionCalendar",
+        "2026-01-11",
+        "2026-01-20",
+        200,
+        calendar_body(&[("2026-01-10", 6), ("2026-01-15", 5)], 3),
+    );
+    // Activity: the month fails with a 502 (retried once); its halves work.
+    let act_whole = window_mock(
+        &mut server,
+        "commitContributionsByRepository",
+        "2026-01-01",
+        "2026-01-20",
+        502,
+        Value::Null,
+    )
+    .expect(2);
+    let _act_a = window_mock(
+        &mut server,
+        "commitContributionsByRepository",
+        "2026-01-01",
+        "2026-01-10",
+        200,
+        empty_activity(),
+    );
+    let _act_b = window_mock(
+        &mut server,
+        "commitContributionsByRepository",
+        "2026-01-11",
+        "2026-01-20",
+        200,
+        empty_activity(),
+    );
+
+    let out = devstats()
+        .args([
+            "--user",
+            "octo",
+            "--since",
+            "2026-01-01",
+            "--until",
+            "2026-01-20",
+        ])
+        .args([
+            "--format",
+            "json",
+            "--token",
+            TOKEN,
+            "--api-url",
+            &server.url(),
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let r: Value = serde_json::from_slice(&out).expect("stdout is JSON");
+    cal_whole.assert();
+    act_whole.assert();
+    assert_eq!(
+        r["totals"]["contributions"], 15,
+        "each half keeps only its own days: Jan 10 counts once, Dec 31 not at all"
+    );
+    assert_eq!(r["totals"]["commits"], 10, "the halves' totals add up");
+}
+
+#[test]
+fn graphql_errors_are_not_cached() {
+    let cache = std::env::temp_dir().join(format!("devstats-test-nocache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let mut server = mockito::Server::new();
+    let _rest = mock_octo_rest(&mut server);
+    let _act = window_mock(
+        &mut server,
+        "commitContributionsByRepository",
+        "2026-01-01",
+        "2026-01-05",
+        200,
+        empty_activity(),
+    );
+    let run = |server: &ServerGuard| {
+        devstats()
+            .env("DEVSTATS_CACHE_DIR", &cache)
+            .args([
+                "--user",
+                "octo",
+                "--since",
+                "2026-01-01",
+                "--until",
+                "2026-01-05",
+            ])
+            .args([
+                "--format",
+                "json",
+                "--token",
+                TOKEN,
+                "--api-url",
+                &server.url(),
+            ])
+            .assert()
+    };
+
+    // Five days is below the split floor: GitHub's error is reported, with a way out.
+    let failing = window_mock(
+        &mut server,
+        "contributionCalendar",
+        "2026-01-01",
+        "2026-01-05",
+        200,
+        something_went_wrong(),
+    );
+    run(&server)
+        .code(1)
+        .stderr(predicate::str::contains(
+            "GitHub timed out counting octo's contributions",
+        ))
+        .stderr(predicate::str::contains("--since/--until"));
+    failing.remove();
+
+    // Same cache dir: the second run asks GitHub again instead of replaying the error.
+    let _ok = window_mock(
+        &mut server,
+        "contributionCalendar",
+        "2026-01-01",
+        "2026-01-05",
+        200,
+        calendar_body(&[("2026-01-02", 4)], 4),
+    );
+    let out = run(&server).success().get_output().stdout.clone();
+    let r: Value = serde_json::from_slice(&out).expect("stdout is JSON");
+    assert_eq!(r["totals"]["contributions"], 4);
+    let _ = std::fs::remove_dir_all(&cache);
+}
