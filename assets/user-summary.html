@@ -251,16 +251,21 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
     card.appendChild(el("section", { class: "heat" }, grid, key));
   }
 
-  // The six numbers.
+  // The six numbers, three columns by two rows. The best day is in the calendar's key,
+  // so it needs no tile of its own.
   function stat(n, label) { return el("div", { class: "stat" }, el("div", { class: "n", text: n }), el("div", { class: "l", text: label })); }
   var weekday = h.best_weekday;
+  var streak = h.longest_streak || { days: 0 };
+  var streakDates = streak.start
+    ? md(day(streak.start)) + (streak.days > 1 && streak.end ? " → " + md(day(streak.end)) : "")
+    : "";
   card.appendChild(el("section", { class: "stats", "aria-label": "Stats" },
     stat(compact(t.commits), t.private_commits ? "commits\n" + compact(t.private_commits) + " private" : (t.commits === 1 ? "commit" : "commits")),
     stat(compact(t.prs), "pull requests"),
     stat(compact(t.repos_created), "new\nrepositories"),
     stat(compact(t.projects), "projects\ncontributed to"),
-    stat(weekday ? weekday.day : "—", "most active day"),
-    stat(best ? md(day(best.date)) : "—", best ? "best day\n" + fmt(best.count) + " contributions" : "best day")));
+    stat(streak.days ? fmt(streak.days) : "—", "longest streak" + (streakDates ? "\n" + streakDates : "")),
+    stat(weekday ? weekday.day : "—", "most active day")));
 
   // Top 3 open-source projects.
   var top = (data.top_projects || []).slice(0, 3);

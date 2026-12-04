@@ -115,7 +115,7 @@ pub const HOME: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// The shareable summary card, sized for one screenshot: the profile address, the
 /// contributions GitHub's profile shows, the contribution calendar with the best day
-/// marked, six numbers, the top 3 open-source projects and a credit line.
+/// marked, seven numbers, the top 3 open-source projects and a credit line.
 /// A [`SUMMARY_WIDTH`]-cell box (wide enough for a year of weeks), or borderless at
 /// the terminal's width when it is narrower.
 pub fn summary(r: &UserReport, mode: &Mode) -> String {
@@ -175,6 +175,7 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
     }
     let best = h.best_day.as_ref();
     let best_date = best.and_then(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok());
+    let streak = &h.longest_streak;
     let stats: Vec<(String, String, Role)> = vec![
         (thousands(t.commits), commits, Role::Series(0)),
         (thousands(t.prs), "pull requests".into(), Role::Series(1)),
@@ -187,6 +188,14 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
             thousands(t.projects as u64),
             "projects contributed to".into(),
             Role::Series(3),
+        ),
+        (
+            match streak.days {
+                0 => "-".into(),
+                n => thousands(n),
+            },
+            streak_label(streak, mode),
+            Role::Series(5),
         ),
         (
             h.best_weekday
@@ -293,6 +302,29 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         }
         out
     }
+}
+
+/// The summary's streak label: `longest streak (days) · Mar 2 → Mar 4`, the dates
+/// as on the calendar, or a single date for a one-day streak.
+fn streak_label(s: &crate::user::Streak, mode: &Mode) -> String {
+    let mut label = String::from(if s.days == 1 {
+        "longest streak (day)"
+    } else {
+        "longest streak (days)"
+    });
+    let md = |d: &String| {
+        NaiveDate::parse_from_str(d, "%Y-%m-%d")
+            .map(|x| x.format("%b %-d").to_string())
+            .unwrap_or_else(|_| d.clone())
+    };
+    match (&s.start, &s.end) {
+        (Some(a), Some(b)) if s.days > 1 => {
+            label.push_str(&format!("{}{}{}{}", sep(mode), md(a), arrow(mode), md(b)))
+        }
+        (Some(a), _) => label.push_str(&format!("{}{}", sep(mode), md(a))),
+        _ => {}
+    }
+    label
 }
 
 /// `github.com/LOGIN`, from the profile URL.
@@ -1431,7 +1463,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_card_has_the_six_numbers_and_top_three() {
+    fn summary_card_has_the_seven_numbers_and_top_three() {
         let r = report();
         let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
         let out = summary(&r, &m);
@@ -1442,6 +1474,7 @@ mod tests {
             "pull requests",
             "new repositories",
             "4   projects contributed to",
+            "longest streak (days)",
             "most active day",
             "best day · 8 contributions",
             "top open-source projects",

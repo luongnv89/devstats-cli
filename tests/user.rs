@@ -295,6 +295,7 @@ fn table_tsv_and_html_outputs() {
         "github.com/octo",
         "19 contributions",
         "projects contributed to",
+        "3   longest streak (days) · Mar 2 → Mar 4",
         "Mar 4   best day · 6 contributions",
         "◆ best day Mar 4 (6)",
         "top open-source projects",
