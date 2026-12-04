@@ -11,7 +11,7 @@
 
 `devstats` scans every repository in one or more organizations, or one repository you name, and counts commits, lines,
 pull requests, and issues per person. Results come out as a ranked terminal table, JSON, TSV,
-or one offline HTML report.
+or one offline HTML report. `--user LOGIN` profiles one person instead, as a card of their year to share.
 
 [**Get started ->**](#quick-start)
 
@@ -50,7 +50,7 @@ API responses are cached for an hour per token, so re-sorting or re-rendering co
 | Single repository | Pass `owner/repo` (or its URL) to rank who contributed to one project |
 | PR breakdown | PRs opened per person, split into merged, still open, and closed without merging, overall and per week (`--pr-weeks`) |
 | Private repos | Scanned when the token can read them; the report says when it can't |
-| Time periods | `1y` by default; `all`, `6m`, `3m`, `1m`, `1w`, `1d`, or explicit dates |
+| Time periods | `1y` by default; `all`, `6m`, `3m`, `1m`, `1w`, `1d`, a calendar year (`--year`), or explicit dates |
 | Terminal table | Share meter and 52-week braille activity graph; top value per column highlighted |
 | HTML report | One offline file: KPI tiles, charts, sortable and searchable table, light/dark |
 | Scriptable | `--format json` or `tsv`; plain TSV automatically when stdout is piped |
@@ -322,7 +322,7 @@ given as a whole is counted once. An unknown name prints a warning and the other
 | `-u, --user LOGIN` | | Profile one GitHub user instead of ranking contributors (see [One user's year](#one-users-year)) |
 | `--full` | off | With `--user`: every stat (and the full HTML card) instead of the summary |
 | `--public-only` | off | With `--user`: leave out the commits in private repositories, which are otherwise counted when the token is the user's own |
-| `-y, --year YEAR` | | Only count activity in this calendar year |
+| `-y, --year YEAR` | | Only count activity in this calendar year (2008 or later, not in the future); can't be combined with `--period`, `--since` or `--until` |
 | `--html [PATH]` | `devstats-report.html` | Also write the HTML report. Put it after the targets, or use `--html=PATH` |
 | `-f, --format` | `table` | `table`, `json`, or `tsv` on stdout |
 | `-s, --sort` | `commits` | `commits`, `additions`, `deletions`, `lines`, `prs`, `issues`, `repos` |
@@ -365,6 +365,10 @@ start date, as before. The period appears in the table header and the HTML repor
 buckets, so `1w` and `1d` count every week that overlaps the period, while pull requests and
 issues are counted by exact creation date.
 
+`--year YYYY` counts one calendar year instead: January 1 to December 31, or to today for the current year. It
+cannot be combined with `--period`, `--since` or `--until`, and a year in the future is a usage error. The table
+header shows the year, and the JSON carries it as `range.year`.
+
 </details>
 
 <details>
@@ -401,7 +405,8 @@ says so: the table footer reads `public repos only`, the JSON has
 not authorized), devstats warns and falls back to the public repositories. The private
 count shows up in the repo totals (`totals.repos_private`).
 
-For a user account, GitHub lists only public repositories, so only those are scanned.
+For a user account given as a target, GitHub lists only public repositories, so only those are scanned.
+`--user` counts differently: see **Private repositories** under [One user's year](#one-users-year).
 
 </details>
 
@@ -438,7 +443,7 @@ For a user account, GitHub lists only public repositories, so only those are sca
 |---|---|
 | 0 | success |
 | 1 | runtime error (network, API, rate limit exhausted, unwritable `--html` path) |
-| 2 | usage error (unknown flag, bad value, `--since` after `--until`, `--period` with a date flag) |
+| 2 | usage error (unknown flag, bad value, `--since` after `--until`, `--period` or `--year` with a date flag, a future `--year`, `--full` or `--public-only` without `--user`, `--user` without a token) |
 | 3 | input error (invalid org, repository, or URL; none of them exist) |
 | 130 | interrupted (Ctrl+C) |
 
