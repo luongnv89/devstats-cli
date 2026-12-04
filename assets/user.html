@@ -11,7 +11,7 @@
  * Offline by design: no web fonts, no external scripts; the only remote asset is the
  * avatar, which falls back to initials. Tile colors carry no data, so every tile also
  * has a text label; text on each tile meets 4.5:1 (ink #0c0c0c on the light tiles,
- * white on blue).
+ * white on blue); the monthly bars meet 3:1 on lime (ink at 50%: 3.5:1).
  */
 :root {
   --page: #1a1a1a;
@@ -69,7 +69,7 @@ body { min-height: 100vh; display: flex; flex-direction: column; align-items: ce
 .blue { background: var(--blue); color: #fff; }
 .mid .big { font-size: 40px; }
 .bars { display: flex; align-items: flex-end; gap: 4px; height: 64px; margin-top: 14px; }
-.bars i { flex: 1; min-height: 6px; border-radius: 4px; background: rgba(12, 12, 12, .38); }
+.bars i { flex: 1; min-height: 6px; border-radius: 4px; background: rgba(12, 12, 12, .5); }
 .bars i.top { background: var(--ink); }
 .dots { display: flex; gap: 5px; margin-top: 14px; }
 .dots i { flex: 1; max-width: 30px; aspect-ratio: 1; border-radius: 7px; border: 2.5px solid var(--ink); }
