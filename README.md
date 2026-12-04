@@ -71,6 +71,14 @@ Or build from source (Rust 1.88 or newer):
 cargo install --git https://github.com/luongnv89/devstats-cli
 ```
 
+Or try it once without installing anything (macOS and Linux). This downloads the release binary to a temp dir, checks it against the release's `SHA256SUMS`, runs it in your current directory, then deletes it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luongnv89/devstats-cli/main/scripts/run.sh | sh -s -- openai
+```
+
+Everything after `--` goes to devstats. To pass a token inline, put it on the `sh` side: `... | GITHUB_TOKEN=ghp_xxx sh -s -- --user luongnv89`. Set `DEVSTATS_VERSION=v0.4.0` to pin a release.
+
 Log in once so devstats can use your token (skip if `GITHUB_TOKEN` is set):
 
 ```bash
@@ -215,6 +223,12 @@ devstats --user luongnv89 --year 2026
 devstats --user https://github.com/luongnv89 --year 2026 --html card.html
 devstats --user luongnv89 --full
 devstats --user luongnv89 --format json | jq '.top_projects[:3]'
+```
+
+The same card without installing devstats (macOS and Linux; see [Quick start](#quick-start)):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luongnv89/devstats-cli/main/scripts/run.sh | sh -s -- --user luongnv89 --year 2026
 ```
 
 `--html` writes the same summary as a self-contained 4:5 card (the shape social feeds show
