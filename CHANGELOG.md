@@ -16,7 +16,7 @@
 - Break pull requests down per contributor into merged, still open, and closed without merging: new `prs_open` and `prs_closed` fields in the JSON (contributors and totals), two new table columns, the HTML report, and two new TSV fields appended at the end. (#11, #10) @luongnv89
 
 ### Upgrade notes
-- A URL with a repository path, such as `https://github.com/Montimage/mmt-probe`, used to scan the whole `Montimage` organization. It now scans only that repository; pass `https://github.com/Montimage` for the whole organization. (#11, #10) @luongnv89
+- A URL with a repository path, such as `https://github.com/openai/codex`, used to scan the whole `openai` organization. It now scans only that repository; pass `https://github.com/openai` for the whole organization. (#11, #10) @luongnv89
 - TSV lines have two more fields at the end (`prs_open`, `prs_closed`). (#11, #10) @luongnv89
 - The positional argument in `--help` is now `TARGET` instead of `ORG`. (#11, #10) @luongnv89
 - Building from source now needs Rust 1.88 or newer (was 1.82). Run `rustup update` before `cargo install` (#13, #12, #14) @luongnv89

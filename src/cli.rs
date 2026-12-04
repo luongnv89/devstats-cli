@@ -7,19 +7,19 @@ use clap::{Parser, ValueEnum};
 
 const EXAMPLES: &str = "\
 Examples:
-  devstats https://github.com/Montimage
-  devstats https://github.com/Montimage/mmt-probe --period 3m
-  devstats Montimage/mmt-probe --sort prs --since 2026-01-01
-  devstats Montimage/mmt-probe --period 3m --pr-weeks
-  devstats https://github.com/Montimage https://github.com/montimage-projects --top 10 --sort lines
-  devstats Montimage --period 6m --html report.html
-  devstats Montimage --period all
-  devstats Montimage --since 2025-01-01 --until 2025-06-30
-  devstats Montimage montimage-projects --format json | jq '.contributors[0]'
+  devstats https://github.com/openai
+  devstats https://github.com/openai/codex --period 3m
+  devstats openai/codex --sort prs --since 2026-01-01
+  devstats openai/codex --period 3m --pr-weeks
+  devstats https://github.com/openai https://github.com/anthropics --top 10 --sort lines
+  devstats anthropics --period 6m --html report.html
+  devstats anthropics --period all
+  devstats openai --since 2025-01-01 --until 2025-06-30
+  devstats openai anthropics --format json | jq '.contributors[0]'
   devstats --user luongnv89
   devstats --user luongnv89 --year 2026 --html card.html
   devstats --user luongnv89 --full
-  devstats Montimage --format tsv --top 0 > contributors.tsv
+  devstats anthropics --format tsv --top 0 > contributors.tsv
 
 Token: --token > GITHUB_TOKEN > GH_TOKEN > `gh auth token` (github.com only).
 Without a token GitHub allows 60 requests/hour, which is rarely enough, and only
@@ -42,7 +42,7 @@ calendar.",
     after_help = EXAMPLES
 )]
 pub struct Cli {
-    /// Organization or user (https://github.com/Montimage, Montimage), or one repository (https://github.com/Montimage/mmt-probe, Montimage/mmt-probe)
+    /// Organization or user (https://github.com/openai, openai), or one repository (https://github.com/openai/codex, openai/codex)
     #[arg(value_name = "TARGET", required_unless_present_any = ["completions", "user"])]
     pub orgs: Vec<String>,
 

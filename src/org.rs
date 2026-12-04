@@ -1,10 +1,10 @@
-//! Turn user input (`https://github.com/Montimage`, `github.com/Montimage`, `Montimage`,
-//! `https://github.com/Montimage/mmt-probe`, `Montimage/mmt-probe`) into a scan target:
+//! Turn user input (`https://github.com/openai`, `github.com/openai`, `openai`,
+//! `https://github.com/openai/codex`, `openai/codex`) into a scan target:
 //! a whole organization (or user), or one repository.
 
 use crate::error::{AppError, Result};
 
-const HINT: &str = "use an organization like https://github.com/Montimage or Montimage, or a repository like https://github.com/Montimage/mmt-probe or Montimage/mmt-probe";
+const HINT: &str = "use an organization like https://github.com/openai or openai, or a repository like https://github.com/openai/codex or openai/codex";
 
 /// What to scan: every repository of `owner`, or only `owner/repo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,48 +119,48 @@ mod tests {
     #[test]
     fn accepts_common_forms() {
         for input in [
-            "https://github.com/Montimage",
-            "https://github.com/Montimage/",
-            "http://github.com/Montimage",
-            "HTTPS://GitHub.com/Montimage",
-            "github.com/Montimage",
-            "www.github.com/Montimage",
-            "Montimage",
-            "@Montimage",
-            "  Montimage  ",
-            "https://github.com/Montimage?tab=repositories",
+            "https://github.com/openai",
+            "https://github.com/openai/",
+            "http://github.com/openai",
+            "HTTPS://GitHub.com/openai",
+            "github.com/openai",
+            "www.github.com/openai",
+            "openai",
+            "@openai",
+            "  openai  ",
+            "https://github.com/openai?tab=repositories",
         ] {
-            assert_eq!(parse_org(input).unwrap(), "Montimage", "input: {input}");
+            assert_eq!(parse_org(input).unwrap(), "openai", "input: {input}");
         }
         assert_eq!(
-            parse_org("https://github.com/montimage-projects").unwrap(),
-            "montimage-projects"
+            parse_org("https://github.com/aws-samples").unwrap(),
+            "aws-samples"
         );
     }
 
     #[test]
     fn repository_urls_and_paths_are_repo_targets() {
         for input in [
-            "https://github.com/Montimage/mmt-probe",
-            "https://github.com/Montimage/mmt-probe/",
-            "https://github.com/Montimage/mmt-probe.git",
-            "https://github.com/Montimage/mmt-probe/pulls?q=is:open",
-            "https://github.com/Montimage/mmt-probe/tree/main/src",
-            "github.com/Montimage/mmt-probe",
-            "Montimage/mmt-probe",
+            "https://github.com/openai/codex",
+            "https://github.com/openai/codex/",
+            "https://github.com/openai/codex.git",
+            "https://github.com/openai/codex/pulls?q=is:open",
+            "https://github.com/openai/codex/tree/main/src",
+            "github.com/openai/codex",
+            "openai/codex",
         ] {
             let t = parse_target(input).unwrap();
             assert_eq!(
                 (t.owner.as_str(), t.repo.as_deref()),
-                ("Montimage", Some("mmt-probe")),
+                ("openai", Some("codex")),
                 "input: {input}"
             );
         }
         let t = parse_target("socketio/socket.io_v2").unwrap();
         assert_eq!(t.repo.as_deref(), Some("socket.io_v2"));
         assert_eq!(t.label(), "socketio/socket.io_v2");
-        assert_eq!(parse_target("Montimage").unwrap().repo, None);
-        assert_eq!(parse_org("Montimage/mmt-probe").unwrap(), "Montimage");
+        assert_eq!(parse_target("openai").unwrap().repo, None);
+        assert_eq!(parse_org("openai/codex").unwrap(), "openai");
         for junk in ["acme/..", "acme/.", "acme/a b", "acme/.git", "acme/héllo"] {
             assert!(parse_target(junk).is_err(), "input: {junk}");
         }
@@ -188,13 +188,13 @@ mod tests {
     #[test]
     fn dedupes_case_insensitively() {
         let got = parse_all(&[
-            "Montimage".into(),
-            "https://github.com/montimage".into(),
+            "OpenAI".into(),
+            "https://github.com/openai".into(),
             "b".into(),
         ])
         .unwrap();
         let labels: Vec<String> = got.iter().map(Target::label).collect();
-        assert_eq!(labels, ["Montimage", "b"]);
+        assert_eq!(labels, ["OpenAI", "b"]);
         let got = parse_all(&["acme/API".into(), "acme/api".into(), "acme".into()]).unwrap();
         let labels: Vec<String> = got.iter().map(Target::label).collect();
         assert_eq!(labels, ["acme/API", "acme"]);
