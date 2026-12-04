@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Features
+- The `--user` summary card (terminal and `--html`) shows the longest streak of consecutive days with contributions, and its dates. It was only in `--full`, JSON and TSV before. @luongnv89
 - Run devstats once without installing it: `curl -fsSL https://raw.githubusercontent.com/luongnv89/devstats-cli/main/scripts/run.sh | sh -s -- --user luongnv89 --year 2026` downloads the release binary for the current OS and CPU (macOS, Linux), checks it against the release's `SHA256SUMS`, runs it in the current directory and deletes it. `DEVSTATS_VERSION` pins a release. @luongnv89
 
 ### Bug Fixes

@@ -55,7 +55,7 @@ API responses are cached for an hour per token, so re-sorting or re-rendering co
 | HTML report | One offline file: KPI tiles, charts, sortable and searchable table, light/dark |
 | Scriptable | `--format json` or `tsv`; plain TSV automatically when stdout is piped |
 | GitHub Enterprise | Point `--api-url` at your server |
-| One user's year | `--user LOGIN`: a summary card to screenshot and share (commits, PRs, projects, best day, top 3 projects), or `--full` for streaks, languages, insights and the calendar |
+| One user's year | `--user LOGIN`: a summary card to screenshot and share (commits, PRs, projects, longest streak, best day, top 3 projects), or `--full` for streaks, languages, insights and the calendar |
 
 ## Quick start
 
@@ -211,8 +211,8 @@ summary card made for a screenshot. It opens with the GitHub profile address, th
 total contributions as the profile shows them and the period they cover ("31,533
 contributions · Jan 1 → Dec 3, 2026"), and the contribution calendar as on the profile
 page (weekdays, months, a green heatmap) with the best day marked ◆. Below that come
-commits, pull requests, new repositories, projects contributed to, the most active
-weekday, the best day, and the top 3 open-source projects. It ends with a credit line
+commits, pull requests, new repositories, projects contributed to, the longest
+streak, the most active weekday, the best day, and the top 3 open-source projects. It ends with a credit line
 for devstats. It's a fixed 64 columns wide, enough for a year of weeks, so it looks the
 same in any terminal. On a narrower screen, such as a phone, it drops the border and
 shows the latest weeks. `--year` picks a calendar year; `--period`, `--since` and

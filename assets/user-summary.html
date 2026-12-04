@@ -251,14 +251,19 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
     card.appendChild(el("section", { class: "heat" }, grid, key));
   }
 
-  // The six numbers.
+  // The seven numbers.
   function stat(n, label) { return el("div", { class: "stat" }, el("div", { class: "n", text: n }), el("div", { class: "l", text: label })); }
   var weekday = h.best_weekday;
+  var streak = h.longest_streak || { days: 0 };
+  var streakDates = streak.start
+    ? md(day(streak.start)) + (streak.days > 1 && streak.end ? " → " + md(day(streak.end)) : "")
+    : "";
   card.appendChild(el("section", { class: "stats", "aria-label": "Stats" },
     stat(compact(t.commits), t.private_commits ? "commits\n" + compact(t.private_commits) + " private" : (t.commits === 1 ? "commit" : "commits")),
     stat(compact(t.prs), "pull requests"),
     stat(compact(t.repos_created), "new\nrepositories"),
     stat(compact(t.projects), "projects\ncontributed to"),
+    stat(streak.days ? fmt(streak.days) : "—", (streak.days === 1 ? "longest streak (day)" : "longest streak (days)") + (streakDates ? "\n" + streakDates : "")),
     stat(weekday ? weekday.day : "—", "most active day"),
     stat(best ? md(day(best.date)) : "—", best ? "best day\n" + fmt(best.count) + " contributions" : "best day")));
 
