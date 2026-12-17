@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.0 — 2026-12-17
+
 ### Features
 - The `--user` summary card (terminal and `--html`) shows the longest streak of consecutive days with contributions, and its dates. It was only in `--full`, JSON and TSV before. On the `--html` card it takes the best day's tile, so the card keeps two rows of numbers; the best day is still in the calendar's key. @luongnv89
 - Run devstats once without installing it: `curl -fsSL https://raw.githubusercontent.com/luongnv89/devstats-cli/main/scripts/run.sh | sh -s -- --user luongnv89 --year 2026` downloads the release binary for the current OS and CPU (macOS, Linux), checks it against the release's `SHA256SUMS`, runs it in the current directory and deletes it. `DEVSTATS_VERSION` pins a release. @luongnv89
@@ -9,6 +11,11 @@
 ### Bug Fixes
 - `--user` no longer fails on very active accounts. GitHub gives up on a year of contributions for a user with hundreds of thousands of them, answering with a 502 or "Something went wrong while executing your query". devstats now splits a query GitHub times out on into halves, down to a week, and adds the results up. @luongnv89
 - A GraphQL error is no longer cached. GitHub sends one with HTTP 200, so devstats cached it for an hour and every rerun printed the same error, request ID and all, without asking GitHub again. Entries cached by older versions are skipped too. GraphQL 5xx responses are retried once instead of three times, since splitting the query is the better retry. @luongnv89
+
+### Performance
+- Faster scans: the progress ticker wakes the moment collection ends instead of waiting for the next tick, and cached responses are handled without full copies (bodies moved on read, borrowed on write, canonical cached contributor weeks decoded directly instead of through a full JSON tree). Local replay medians: one-repository cold scan 11.7x faster, 48-repository warm scan 8.6x faster; API request counts unchanged. (#21) @luongnv89
+
+**Full Changelog**: https://github.com/luongnv89/devstats-cli/compare/v0.4.0...v0.5.0
 
 ## v0.4.0 — 2026-12-04
 

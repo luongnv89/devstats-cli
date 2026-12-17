@@ -6,7 +6,7 @@
 # Downloads the prebuilt release binary for this OS/CPU into a temp dir,
 # verifies it against the release's SHA256SUMS, runs it with your arguments in
 # your current directory (so --html files land here), then deletes it.
-# DEVSTATS_VERSION=v0.4.0 pins a release; the default is the latest one.
+# DEVSTATS_VERSION=v0.5.0 pins a release; the default is the latest one.
 # The whole body is a function called on the last line, so a cut-off download
 # runs nothing.
 set -eu

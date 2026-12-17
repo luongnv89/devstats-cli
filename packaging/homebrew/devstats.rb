@@ -15,7 +15,7 @@
 class Devstats < Formula
   desc "Contribution stats for every contributor across GitHub organizations"
   homepage "https://github.com/luongnv89/devstats-cli"
-  url "https://github.com/luongnv89/devstats-cli/archive/refs/tags/v0.4.0.tar.gz"
+  url "https://github.com/luongnv89/devstats-cli/archive/refs/tags/v0.5.0.tar.gz"
   sha256 "f9b9634928a3847d8d3141cbeae642f9d820907c2fc8d49de0846526eb40dc64"
   license "Apache-2.0"
   head "https://github.com/luongnv89/devstats-cli.git", branch: "main"

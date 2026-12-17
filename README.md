@@ -77,7 +77,7 @@ Or try it once without installing anything (macOS and Linux). This downloads the
 curl -fsSL https://raw.githubusercontent.com/luongnv89/devstats-cli/main/scripts/run.sh | sh -s -- openai
 ```
 
-Everything after `--` goes to devstats. To pass a token inline, put it on the `sh` side: `... | GITHUB_TOKEN=ghp_xxx sh -s -- --user luongnv89`. Set `DEVSTATS_VERSION=v0.4.0` to pin a release.
+Everything after `--` goes to devstats. To pass a token inline, put it on the `sh` side: `... | GITHUB_TOKEN=ghp_xxx sh -s -- --user luongnv89`. Set `DEVSTATS_VERSION=v0.5.0` to pin a release.
 
 Log in once so devstats can use your token (skip if `GITHUB_TOKEN` is set):
 
