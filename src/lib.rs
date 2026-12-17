@@ -12,7 +12,7 @@ pub mod ui;
 pub mod user;
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -235,16 +235,18 @@ fn client(cli: &Cli, ui: &Arc<Reporter>, need_token: bool) -> Result<Client> {
 
 /// Run `work` while a ticker keeps the progress line's clock moving, then clear the line.
 fn with_ticker<T>(ui: &Reporter, work: impl FnOnce() -> Result<T>) -> Result<T> {
-    let running = AtomicBool::new(true);
     let result = std::thread::scope(|s| {
-        s.spawn(|| {
-            while running.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
+        // Dropping the sender wakes the ticker immediately, including on unwind.
+        let (stop, wake) = mpsc::channel::<()>();
+        s.spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) =
+                wake.recv_timeout(Duration::from_millis(250))
+            {
                 ui.tick();
             }
         });
         let result = work();
-        running.store(false, Ordering::SeqCst);
+        drop(stop);
         result
     });
     ui.clear();
