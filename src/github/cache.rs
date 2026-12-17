@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
@@ -27,9 +27,9 @@ pub struct Cache {
 }
 
 // Preserve the sorted keys of the original JSON object without cloning its body.
-#[derive(Serialize)]
-struct Entry<'a> {
-    body: &'a Value,
+#[derive(Deserialize, Serialize)]
+struct Entry<'a, B> {
+    body: B,
     fp: &'a str,
     last: Option<u64>,
     next: Option<&'a str>,
@@ -84,6 +84,24 @@ impl Cache {
             next: v["next"].as_str().map(str::to_string),
             last: v["last"].as_u64(),
         })
+    }
+
+    // Only use the specialized decoder for exactly the JSON our writer emits.
+    // Other shapes (including positional arrays accepted by Serde structs)
+    // must go through the permissive Value parser instead.
+    pub(super) fn canonical_body<B>(&self, url: &str) -> Option<B>
+    where
+        B: serde::de::DeserializeOwned + Serialize,
+    {
+        let text = std::fs::read_to_string(self.path(url)).ok()?;
+        let entry: Entry<'_, B> = serde_json::from_str(&text).ok()?;
+        if entry.url != url || entry.fp != self.fingerprint || entry.status != 200
+            || now().saturating_sub(entry.t) > self.ttl
+            || serde_json::to_string(&entry).ok()? != text
+        {
+            return None;
+        }
+        Some(entry.body)
     }
 
     /// Store a response; failures are ignored (the cache is only an optimization).
