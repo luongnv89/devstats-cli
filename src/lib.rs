@@ -239,8 +239,7 @@ fn with_ticker<T>(ui: &Reporter, work: impl FnOnce() -> Result<T>) -> Result<T> 
         // Dropping the sender wakes the ticker immediately, including on unwind.
         let (stop, wake) = mpsc::channel::<()>();
         s.spawn(move || {
-            while let Err(RecvTimeoutError::Timeout) =
-                wake.recv_timeout(Duration::from_millis(250))
+            while let Err(RecvTimeoutError::Timeout) = wake.recv_timeout(Duration::from_millis(250))
             {
                 ui.tick();
             }

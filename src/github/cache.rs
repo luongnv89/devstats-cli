@@ -95,7 +95,9 @@ impl Cache {
     {
         let text = std::fs::read_to_string(self.path(url)).ok()?;
         let entry: Entry<'_, B> = serde_json::from_str(&text).ok()?;
-        if entry.url != url || entry.fp != self.fingerprint || entry.status != 200
+        if entry.url != url
+            || entry.fp != self.fingerprint
+            || entry.status != 200
             || now().saturating_sub(entry.t) > self.ttl
             || serde_json::to_string(&entry).ok()? != text
         {
