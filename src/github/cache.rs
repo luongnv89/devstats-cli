@@ -260,4 +260,93 @@ mod tests {
         assert_eq!(mode(c.dir()), 0o700);
         assert_eq!(mode(&c.path("https://x/1")), 0o600);
     }
+
+    /// A cache holding one writer-canonical 200 entry, plus its url.
+    fn canonical_fixture() -> (tempfile::TempDir, Cache, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache {
+            dir: dir.path().to_path_buf(),
+            ttl: 3600,
+            fingerprint: fingerprint(None),
+        };
+        let url = "https://x/1".to_string();
+        let r = Resp {
+            status: 200,
+            body: json!([1, 2]),
+            next: None,
+            last: None,
+        };
+        c.put(&url, &r);
+        (dir, c, url)
+    }
+
+    /// Hand-edit the cache file for `url` (parse, mutate, re-serialize).
+    fn rewrite_entry(c: &Cache, url: &str, f: impl FnOnce(&mut Value)) {
+        let path = c.path(url);
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn canonical_body_accepts_writer_canonical_entry() {
+        let (_dir, c, url) = canonical_fixture();
+        let body: Vec<u64> = c.canonical_body(&url).unwrap();
+        assert_eq!(body, vec![1, 2]);
+    }
+
+    #[test]
+    fn canonical_body_rejects_url_mismatch() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| v["url"] = json!("https://x/other"));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert!(c.get(&url).is_none(), "get() checks the url as well");
+    }
+
+    #[test]
+    fn canonical_body_rejects_wrong_fingerprint() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| {
+            v["fp"] = json!(fingerprint(Some("other-token")))
+        });
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert!(
+            c.get(&url).is_none(),
+            "get() checks the fingerprint as well"
+        );
+    }
+
+    #[test]
+    fn canonical_body_rejects_non_200_status() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| v["status"] = json!(500));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        let got = c.get(&url).expect("get() serves any status");
+        assert_eq!((got.status, got.body), (500, json!([1, 2])));
+    }
+
+    #[test]
+    fn canonical_body_rejects_expired_entry() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| v["t"] = json!(0));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert!(c.get(&url).is_none(), "expired for get() as well");
+    }
+
+    #[test]
+    fn canonical_body_rejects_non_canonical_json() {
+        let (_dir, c, url) = canonical_fixture();
+        // An unknown top-level field is dropped by the typed Entry, so the
+        // exact round-trip fails while the permissive Value parser still serves it.
+        rewrite_entry(&c, &url, |v| v["extra"] = json!("unknown field"));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert_eq!(c.get(&url).unwrap().body, json!([1, 2]));
+        // Pretty-printed JSON parses fine but is not the writer's compact form.
+        let (_dir, c, url) = canonical_fixture();
+        let path = c.path(&url);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert_eq!(c.get(&url).unwrap().body, json!([1, 2]));
+    }
 }
