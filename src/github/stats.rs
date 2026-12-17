@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Client;
@@ -103,8 +103,63 @@ pub fn fetch_all(
     Ok(done.into_iter().flatten().collect())
 }
 
+#[derive(Deserialize, Serialize)]
+struct CachedAuthor {
+    author: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    weeks: Vec<CachedWeek>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CachedWeek {
+    a: u64,
+    c: u64,
+    d: u64,
+    w: i64,
+}
+
+fn author_stats(author: &Value, weeks: impl FnOnce() -> Vec<Week>) -> Option<AuthorStats> {
+    let login = author["login"].as_str()?.to_string();
+    let is_bot = author["type"].as_str() == Some("Bot") || login.ends_with("[bot]");
+    Some(AuthorStats {
+        login,
+        avatar_url: author["avatar_url"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        is_bot,
+        weeks: weeks(),
+    })
+}
+
 fn fetch_one(client: &Client, owner: &str, repo: &str) -> Result<Fetch> {
     let path = format!("/repos/{owner}/{repo}/stats/contributors");
+    if let Some(cache) = &client.cache {
+        let url = client.url(&path);
+        if let Some(items) = cache.canonical_body::<Vec<CachedAuthor>>(&url) {
+            client.ui.debug(&format!("GET {url} → 200 (cached)"));
+            return Ok(Fetch::Ready(
+                items
+                    .into_iter()
+                    .filter_map(|item| {
+                        author_stats(&item.author, || {
+                            item.weeks
+                                .into_iter()
+                                .filter(|w| w.a + w.d + w.c > 0)
+                                .map(|w| Week {
+                                    w: w.w,
+                                    a: w.a,
+                                    d: w.d,
+                                    c: w.c,
+                                })
+                                .collect()
+                        })
+                    })
+                    .collect(),
+            ));
+        }
+    }
     let r = client.get(&path)?;
     match r.status {
         200 => Ok(Fetch::Ready(parse(&r.body))),
@@ -127,32 +182,23 @@ pub fn parse(body: &Value) -> Vec<AuthorStats> {
         .iter()
         .filter_map(|item| {
             let author = item.get("author").filter(|a| !a.is_null())?;
-            let login = author["login"].as_str()?.to_string();
-            let is_bot = author["type"].as_str() == Some("Bot") || login.ends_with("[bot]");
-            let weeks = item["weeks"]
-                .as_array()
-                .map(|ws| {
-                    ws.iter()
-                        .filter_map(|w| {
-                            Some(Week {
-                                w: w["w"].as_i64()?,
-                                a: w["a"].as_u64().unwrap_or(0),
-                                d: w["d"].as_u64().unwrap_or(0),
-                                c: w["c"].as_u64().unwrap_or(0),
+            author_stats(author, || {
+                item["weeks"]
+                    .as_array()
+                    .map(|ws| {
+                        ws.iter()
+                            .filter_map(|w| {
+                                Some(Week {
+                                    w: w["w"].as_i64()?,
+                                    a: w["a"].as_u64().unwrap_or(0),
+                                    d: w["d"].as_u64().unwrap_or(0),
+                                    c: w["c"].as_u64().unwrap_or(0),
+                                })
                             })
-                        })
-                        .filter(|w| w.a + w.d + w.c > 0)
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(AuthorStats {
-                login,
-                avatar_url: author["avatar_url"]
-                    .as_str()
+                            .filter(|w| w.a + w.d + w.c > 0)
+                            .collect()
+                    })
                     .unwrap_or_default()
-                    .to_string(),
-                is_bot,
-                weeks,
             })
         })
         .collect()

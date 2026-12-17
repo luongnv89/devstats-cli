@@ -12,7 +12,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 use super::Resp;
 
@@ -21,6 +24,18 @@ pub struct Cache {
     ttl: u64,
     /// `anon` without a token, else a hash of the token.
     fingerprint: String,
+}
+
+// Preserve the sorted keys of the original JSON object without cloning its body.
+#[derive(Deserialize, Serialize)]
+struct Entry<'a, B> {
+    body: B,
+    fp: &'a str,
+    last: Option<u64>,
+    next: Option<&'a str>,
+    status: u16,
+    t: u64,
+    url: &'a str,
 }
 
 impl Cache {
@@ -56,7 +71,7 @@ impl Cache {
     /// A fresh cached response for `url`, if there is one.
     pub fn get(&self, url: &str) -> Option<Resp> {
         let text = std::fs::read_to_string(self.path(url)).ok()?;
-        let v: Value = serde_json::from_str(&text).ok()?;
+        let mut v: Value = serde_json::from_str(&text).ok()?;
         if v["url"].as_str() != Some(url)
             || v["fp"].as_str() != Some(&self.fingerprint)
             || now().saturating_sub(v["t"].as_u64()?) > self.ttl
@@ -65,10 +80,30 @@ impl Cache {
         }
         Some(Resp {
             status: v["status"].as_u64()? as u16,
-            body: v["body"].clone(),
+            body: v.get_mut("body").map(Value::take).unwrap_or_default(),
             next: v["next"].as_str().map(str::to_string),
             last: v["last"].as_u64(),
         })
+    }
+
+    // Only use the specialized decoder for exactly the JSON our writer emits.
+    // Other shapes (including positional arrays accepted by Serde structs)
+    // must go through the permissive Value parser instead.
+    pub(super) fn canonical_body<B>(&self, url: &str) -> Option<B>
+    where
+        B: serde::de::DeserializeOwned + Serialize,
+    {
+        let text = std::fs::read_to_string(self.path(url)).ok()?;
+        let entry: Entry<'_, B> = serde_json::from_str(&text).ok()?;
+        if entry.url != url
+            || entry.fp != self.fingerprint
+            || entry.status != 200
+            || now().saturating_sub(entry.t) > self.ttl
+            || serde_json::to_string(&entry).ok()? != text
+        {
+            return None;
+        }
+        Some(entry.body)
     }
 
     /// Store a response; failures are ignored (the cache is only an optimization).
@@ -76,13 +111,21 @@ impl Cache {
         if create_private_dir(&self.dir).is_err() {
             return;
         }
-        let entry = json!({
-            "url": url, "fp": self.fingerprint, "t": now(),
-            "status": r.status, "next": r.next, "last": r.last, "body": r.body
-        });
+        let entry = Entry {
+            body: &r.body,
+            fp: &self.fingerprint,
+            last: r.last,
+            next: r.next.as_deref(),
+            status: r.status,
+            t: now(),
+            url,
+        };
+        let Ok(bytes) = serde_json::to_vec(&entry) else {
+            return;
+        };
         let path = self.path(url);
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        if write_private(&tmp, entry.to_string().as_bytes()).is_ok() {
+        if write_private(&tmp, &bytes).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
     }
@@ -216,5 +259,94 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(c.dir()), 0o700);
         assert_eq!(mode(&c.path("https://x/1")), 0o600);
+    }
+
+    /// A cache holding one writer-canonical 200 entry, plus its url.
+    fn canonical_fixture() -> (tempfile::TempDir, Cache, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache {
+            dir: dir.path().to_path_buf(),
+            ttl: 3600,
+            fingerprint: fingerprint(None),
+        };
+        let url = "https://x/1".to_string();
+        let r = Resp {
+            status: 200,
+            body: json!([1, 2]),
+            next: None,
+            last: None,
+        };
+        c.put(&url, &r);
+        (dir, c, url)
+    }
+
+    /// Hand-edit the cache file for `url` (parse, mutate, re-serialize).
+    fn rewrite_entry(c: &Cache, url: &str, f: impl FnOnce(&mut Value)) {
+        let path = c.path(url);
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn canonical_body_accepts_writer_canonical_entry() {
+        let (_dir, c, url) = canonical_fixture();
+        let body: Vec<u64> = c.canonical_body(&url).unwrap();
+        assert_eq!(body, vec![1, 2]);
+    }
+
+    #[test]
+    fn canonical_body_rejects_url_mismatch() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| v["url"] = json!("https://x/other"));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert!(c.get(&url).is_none(), "get() checks the url as well");
+    }
+
+    #[test]
+    fn canonical_body_rejects_wrong_fingerprint() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| {
+            v["fp"] = json!(fingerprint(Some("other-token")))
+        });
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert!(
+            c.get(&url).is_none(),
+            "get() checks the fingerprint as well"
+        );
+    }
+
+    #[test]
+    fn canonical_body_rejects_non_200_status() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| v["status"] = json!(500));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        let got = c.get(&url).expect("get() serves any status");
+        assert_eq!((got.status, got.body), (500, json!([1, 2])));
+    }
+
+    #[test]
+    fn canonical_body_rejects_expired_entry() {
+        let (_dir, c, url) = canonical_fixture();
+        rewrite_entry(&c, &url, |v| v["t"] = json!(0));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert!(c.get(&url).is_none(), "expired for get() as well");
+    }
+
+    #[test]
+    fn canonical_body_rejects_non_canonical_json() {
+        let (_dir, c, url) = canonical_fixture();
+        // An unknown top-level field is dropped by the typed Entry, so the
+        // exact round-trip fails while the permissive Value parser still serves it.
+        rewrite_entry(&c, &url, |v| v["extra"] = json!("unknown field"));
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert_eq!(c.get(&url).unwrap().body, json!([1, 2]));
+        // Pretty-printed JSON parses fine but is not the writer's compact form.
+        let (_dir, c, url) = canonical_fixture();
+        let path = c.path(&url);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        assert!(c.canonical_body::<Value>(&url).is_none());
+        assert_eq!(c.get(&url).unwrap().body, json!([1, 2]));
     }
 }
