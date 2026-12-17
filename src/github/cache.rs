@@ -12,7 +12,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde::Serialize;
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 use super::Resp;
 
@@ -21,6 +24,18 @@ pub struct Cache {
     ttl: u64,
     /// `anon` without a token, else a hash of the token.
     fingerprint: String,
+}
+
+// Preserve the sorted keys of the original JSON object without cloning its body.
+#[derive(Serialize)]
+struct Entry<'a> {
+    body: &'a Value,
+    fp: &'a str,
+    last: Option<u64>,
+    next: Option<&'a str>,
+    status: u16,
+    t: u64,
+    url: &'a str,
 }
 
 impl Cache {
@@ -56,7 +71,7 @@ impl Cache {
     /// A fresh cached response for `url`, if there is one.
     pub fn get(&self, url: &str) -> Option<Resp> {
         let text = std::fs::read_to_string(self.path(url)).ok()?;
-        let v: Value = serde_json::from_str(&text).ok()?;
+        let mut v: Value = serde_json::from_str(&text).ok()?;
         if v["url"].as_str() != Some(url)
             || v["fp"].as_str() != Some(&self.fingerprint)
             || now().saturating_sub(v["t"].as_u64()?) > self.ttl
@@ -65,7 +80,7 @@ impl Cache {
         }
         Some(Resp {
             status: v["status"].as_u64()? as u16,
-            body: v["body"].clone(),
+            body: v.get_mut("body").map(Value::take).unwrap_or_default(),
             next: v["next"].as_str().map(str::to_string),
             last: v["last"].as_u64(),
         })
@@ -76,13 +91,21 @@ impl Cache {
         if create_private_dir(&self.dir).is_err() {
             return;
         }
-        let entry = json!({
-            "url": url, "fp": self.fingerprint, "t": now(),
-            "status": r.status, "next": r.next, "last": r.last, "body": r.body
-        });
+        let entry = Entry {
+            body: &r.body,
+            fp: &self.fingerprint,
+            last: r.last,
+            next: r.next.as_deref(),
+            status: r.status,
+            t: now(),
+            url,
+        };
+        let Ok(bytes) = serde_json::to_vec(&entry) else {
+            return;
+        };
         let path = self.path(url);
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        if write_private(&tmp, entry.to_string().as_bytes()).is_ok() {
+        if write_private(&tmp, &bytes).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
     }
