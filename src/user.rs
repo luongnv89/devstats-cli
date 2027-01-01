@@ -200,6 +200,8 @@ pub struct Project {
     /// `owner/name`.
     pub name: String,
     pub html_url: String,
+    /// Stars on the repository today, not gained in the range.
+    pub stars: u64,
     pub commits: u64,
     pub prs: u64,
     pub issues: u64,
@@ -616,6 +618,7 @@ pub fn top_projects(a: &RepoActivity) -> Vec<Project> {
             } else {
                 p.url.clone()
             },
+            stars: p.stars,
             commits: p.commits,
             prs: p.prs,
             issues: p.issues,

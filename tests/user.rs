@@ -115,6 +115,7 @@ fn activity_mock(server: &mut ServerGuard, month: &str, body: Value) -> mockito:
         .mock("POST", "/graphql")
         .match_body(Matcher::AllOf(vec![
             Matcher::Regex("commitContributionsByRepository".into()),
+            Matcher::Regex("stargazerCount".into()),
             Matcher::Regex(month.into()),
         ]))
         .with_status(200)
@@ -126,8 +127,12 @@ fn activity_mock(server: &mut ServerGuard, month: &str, body: Value) -> mockito:
 /// March 2026: commits to octo/rocket and to friends/lib (11 on Mar 3 across both),
 /// PRs to upstream/big, a review on friends/lib.
 fn activity_march() -> Value {
-    let repo =
-        |name: &str| json!({"nameWithOwner": name, "url": format!("https://github.com/{name}")});
+    let repo = |name: &str, stars: u64| {
+        json!({
+            "nameWithOwner": name, "url": format!("https://github.com/{name}"),
+            "isPrivate": false, "stargazerCount": stars
+        })
+    };
     let days = |list: &[(&str, u64)]| {
         json!({
             "totalCount": list.iter().map(|(_, n)| n).sum::<u64>(),
@@ -137,15 +142,15 @@ fn activity_march() -> Value {
     };
     json!({"data": {"user": {"contributionsCollection": {
         "commitContributionsByRepository": [
-            {"repository": repo("octo/rocket"), "contributions": days(&[("2026-03-02", 4), ("2026-03-03", 6)])},
-            {"repository": repo("friends/lib"), "contributions": days(&[("2026-03-03", 5)])}
+            {"repository": repo("octo/rocket", 500), "contributions": days(&[("2026-03-02", 4), ("2026-03-03", 6)])},
+            {"repository": repo("friends/lib", 0), "contributions": days(&[("2026-03-03", 5)])}
         ],
         "pullRequestContributionsByRepository": [
-            {"repository": repo("upstream/big"), "contributions": {"totalCount": 3}}
+            {"repository": repo("upstream/big", 181_000), "contributions": {"totalCount": 3}}
         ],
         "issueContributionsByRepository": [],
         "pullRequestReviewContributionsByRepository": [
-            {"repository": repo("friends/lib"), "contributions": {"totalCount": 1}}
+            {"repository": repo("friends/lib", 0), "contributions": {"totalCount": 1}}
         ]
     }}}})
 }
@@ -238,6 +243,17 @@ fn json_report_has_the_wrapped_stats() {
         top,
         [("octo/rocket", 10), ("friends/lib", 6), ("upstream/big", 3)]
     );
+    let stars: Vec<_> = r["top_projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["stars"].as_u64())
+        .collect();
+    assert_eq!(
+        stars,
+        [Some(500), Some(0), Some(181_000)],
+        "whoever owns the project"
+    );
 }
 
 #[test]
@@ -295,6 +311,8 @@ fn table_tsv_and_html_outputs() {
         "github.com/octo",
         "19 contributions",
         "projects contributed to",
+        "540   stars as of ",
+        "★ 181.0K   3",
         "3   longest streak (days) · Mar 2 → Mar 4",
         "Mar 4   best day · 6 contributions",
         "◆ best day Mar 4 (6)",

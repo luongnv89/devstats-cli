@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Features
+- The `--user` summary card (terminal and `--html`) shows the user's GitHub stars, and the stars of each of the top 3 projects beside its contributions, whoever owns the project. Stars are totals on the day the card is made, not stars gained in the period, and the card names that day. On the `--html` card they sit under the profile address, so the six numbers below stay as they were. Each `top_projects[]` entry in the JSON has a new `stars` field. No extra API requests. (#24) @luongnv89
+
 ## v0.5.0 — 2026-12-17
 
 ### Features

@@ -265,6 +265,8 @@ pub struct ProjectCounts {
     pub url: String,
     /// A private repository (GitHub names one only to a token that can read it).
     pub private: bool,
+    /// Stars on the repository when it was read, not gained in the range.
+    pub stars: u64,
     pub commits: u64,
     pub prs: u64,
     pub issues: u64,
@@ -292,17 +294,17 @@ const ACTIVITY_QUERY: &str = "query($login: String!, $from: DateTime!, $to: Date
   user(login: $login) {
     contributionsCollection(from: $from, to: $to) {
       commitContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url isPrivate }
+        repository { nameWithOwner url isPrivate stargazerCount }
         contributions(first: 100) { totalCount pageInfo { hasNextPage } nodes { occurredAt commitCount } }
       }
       pullRequestContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url isPrivate } contributions(first: 1) { totalCount }
+        repository { nameWithOwner url isPrivate stargazerCount } contributions(first: 1) { totalCount }
       }
       issueContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url isPrivate } contributions(first: 1) { totalCount }
+        repository { nameWithOwner url isPrivate stargazerCount } contributions(first: 1) { totalCount }
       }
       pullRequestReviewContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner url isPrivate } contributions(first: 1) { totalCount }
+        repository { nameWithOwner url isPrivate stargazerCount } contributions(first: 1) { totalCount }
       }
     }
   }
@@ -387,6 +389,10 @@ pub fn merge_activity(out: &mut RepoActivity, c: &Value, start: NaiveDate, end: 
                     .to_string();
             }
             p.private |= e["repository"]["isPrivate"].as_bool() == Some(true);
+            // Every month repeats the count, and a cached month can be older.
+            p.stars = p
+                .stars
+                .max(e["repository"]["stargazerCount"].as_u64().unwrap_or(0));
             let n = e["contributions"]["totalCount"].as_u64().unwrap_or(0);
             match kind {
                 0 => p.commits += n,
@@ -680,7 +686,7 @@ mod tests {
                     {"occurredAt": "2026-03-02T07:00:00Z", "commitCount": 4}]}}
             ],
             "pullRequestContributionsByRepository": [
-                {"repository": {"nameWithOwner": "c/z", "url": "https://github.com/c/z"}, "contributions": {"totalCount": 2}}
+                {"repository": {"nameWithOwner": "c/z", "url": "https://github.com/c/z", "stargazerCount": 31}, "contributions": {"totalCount": 2}}
             ],
             "issueContributionsByRepository": [],
             "pullRequestReviewContributionsByRepository": [
@@ -695,6 +701,8 @@ mod tests {
         assert_eq!(a.projects["a/x"].reviews, 2);
         assert_eq!(a.projects["a/x"].total(), 12);
         assert_eq!(a.projects["c/z"].prs, 4);
+        assert_eq!(a.projects["c/z"].stars, 31, "a total, not summed by month");
+        assert_eq!(a.projects["a/x"].stars, 0);
         assert_eq!(a.commits_per_day[&d("2026-03-02")], 14);
         assert!(!a.truncated);
         assert!(!a.projects["a/x"].private);

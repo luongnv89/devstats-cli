@@ -55,7 +55,7 @@ API responses are cached for an hour per token, so re-sorting or re-rendering co
 | HTML report | One offline file: KPI tiles, charts, sortable and searchable table, light/dark |
 | Scriptable | `--format json` or `tsv`; plain TSV automatically when stdout is piped |
 | GitHub Enterprise | Point `--api-url` at your server |
-| One user's year | `--user LOGIN`: a summary card to screenshot and share (commits, PRs, projects, longest streak, best day, top 3 projects), or `--full` for streaks, languages, insights and the calendar |
+| One user's year | `--user LOGIN`: a summary card to screenshot and share (commits, PRs, projects, stars, longest streak, best day, top 3 projects), or `--full` for streaks, languages, insights and the calendar |
 
 ## Quick start
 
@@ -211,8 +211,9 @@ summary card made for a screenshot. It opens with the GitHub profile address, th
 total contributions as the profile shows them and the period they cover ("31,533
 contributions · Jan 1 → Dec 3, 2026"), and the contribution calendar as on the profile
 page (weekdays, months, a green heatmap) with the best day marked ◆. Below that come
-commits, pull requests, new repositories, projects contributed to, the longest
-streak, the most active weekday, the best day, and the top 3 open-source projects. It ends with a credit line
+commits, pull requests, new repositories, projects contributed to, stars, the longest
+streak, the most active weekday, the best day, and the top 3 open-source projects, each
+with its stars. It ends with a credit line
 for devstats. It's a fixed 64 columns wide, enough for a year of weeks, so it looks the
 same in any terminal. On a narrower screen, such as a phone, it drops the border and
 shows the latest weeks. `--year` picks a calendar year; `--period`, `--since` and
@@ -233,7 +234,7 @@ curl -fsSL https://raw.githubusercontent.com/luongnv89/devstats-cli/main/scripts
 
 `--html` writes the same summary as a self-contained 4:5 card (the shape social feeds show
 uncropped), styled as the command and its output: the `devstats` prompt, the profile
-address, contributions as the headline, the contribution calendar with the best day
+address with the user's stars under it, contributions as the headline, the contribution calendar with the best day
 ringed, the numbers, the top projects and the devstats credit, in devstats' black, white
 and green. It scales to fit any screen, so a screenshot of the page is ready to post.
 
@@ -246,8 +247,15 @@ carries every field.
 
 "Projects contributed to" counts every repository, whoever owns it, with a commit, pull
 request, issue or review by the user; "new repositories" counts repositories they
-created. The top 3 projects are always public repositories. Both come from GitHub's per-repository contribution lists, read one month at a
-time. `--format tsv` prints one line: login,
+created. The top 3 projects are always public repositories, ranked by contributions. Both come from GitHub's per-repository contribution lists, read one month at a
+time.
+
+Stars are totals on the day you run devstats, not stars gained in the period, so a card for
+a past `--year` shows today's stars; the card names the day. The user's count covers the
+public repositories they own (forks only with `--include-forks`). The count beside a top
+project is that repository's, whoever owns it, and is `top_projects[].stars` in the JSON.
+
+`--format tsv` prints one line: login,
 contributions, commits, prs, prs_merged, prs_reviewed, issues, issues_closed, stars, forks,
 repos_created, active_days, longest_streak, current_streak, followers, power, power_level.
 

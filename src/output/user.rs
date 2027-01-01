@@ -115,7 +115,7 @@ pub const HOME: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// The shareable summary card, sized for one screenshot: the profile address, the
 /// contributions GitHub's profile shows, the contribution calendar with the best day
-/// marked, seven numbers, the top 3 open-source projects and a credit line.
+/// marked, eight numbers, the top 3 open-source projects and a credit line.
 /// A [`SUMMARY_WIDTH`]-cell box (wide enough for a year of weeks), or borderless at
 /// the terminal's width when it is narrower.
 pub fn summary(r: &UserReport, mode: &Mode) -> String {
@@ -189,6 +189,7 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
             "projects contributed to".into(),
             Role::Series(3),
         ),
+        (thousands(t.stars), stars_label(r, mode), Role::Series(1)),
         (
             match streak.days {
                 0 => "-".into(),
@@ -234,17 +235,28 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
     // Top 3 open-source projects by contributions.
     if !r.top_projects.is_empty() {
         lines.push(Line::new());
-        let unit = "contributions";
-        let heading = if cw >= 26 + 2 + width(unit) {
-            "top open-source projects"
-        } else {
-            "top projects"
-        };
+        // The key to the two numbers on each row; it says the stars are today's.
+        let star = mode.g("★", "*");
+        let keys = [
+            ("top open-source projects", format!("{star} stars now")),
+            ("top projects", format!("{star} now")),
+            ("top projects", star.to_string()),
+        ]
+        .map(|(heading, stars)| (heading, format!("{stars}{}contributions", sep(mode))));
+        let (heading, unit) = keys
+            .iter()
+            .find(|(heading, unit)| width(heading) + 2 + width(unit) <= cw)
+            .unwrap_or(&keys[2]);
         let mut title = Line::of(mode, Role::Title, heading);
         title.pad(cw.saturating_sub(title.width + width(unit)));
         title.push(mode, Role::Dim, unit);
         lines.push(title);
         let top: Vec<_> = r.top_projects.iter().take(3).collect();
+        let sw = top
+            .iter()
+            .map(|p| width(&short(p.stars)))
+            .max()
+            .unwrap_or(1);
         let nw = top
             .iter()
             .map(|p| width(&thousands(p.contributions)))
@@ -252,13 +264,17 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
             .unwrap_or(1);
         for (i, p) in top.iter().enumerate() {
             let mut l = Line::of(mode, Role::Dim, &format!("{}  ", i + 1));
-            let room = cw.saturating_sub(l.width + nw + 2);
+            let room = cw.saturating_sub(l.width + 2 + 2 + sw + 2 + nw);
             let name = truncate(&sanitize(&p.name, false), room, mode.unicode());
             let (owner, repo) = name.split_once('/').unwrap_or(("", &name));
             if !owner.is_empty() {
                 l.push(mode, Role::Dim, &format!("{owner}/"));
             }
             l.push(mode, Role::Title, repo);
+            let stars = short(p.stars);
+            l.pad(cw.saturating_sub(l.width + 2 + sw + 2 + nw));
+            l.push(mode, Role::Dim, star).pad(1 + sw - width(&stars));
+            l.push(mode, Role::Dim, &stars);
             let count = thousands(p.contributions);
             l.pad(cw.saturating_sub(l.width + width(&count)));
             l.push(mode, Role::Text, &count);
@@ -302,6 +318,17 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         }
         out
     }
+}
+
+/// The summary's stars label: `stars as of Dec 3, 2026 · own public repos`. The date is
+/// the day the card was made, since stars are a total and not gained in the period.
+fn stars_label(r: &UserReport, mode: &Mode) -> String {
+    let day = r.generated_at.get(..10).unwrap_or_default();
+    let day = NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map(|d| d.format("%b %-d, %Y").to_string())
+        .unwrap_or_else(|_| "today".into());
+    let star = if r.totals.stars == 1 { "star" } else { "stars" };
+    format!("{star} as of {day}{}own public repos", sep(mode))
 }
 
 /// The summary's streak label: `longest streak (days) · Mar 2 → Mar 4`, the dates
@@ -1205,16 +1232,22 @@ mod tests {
     fn activity() -> crate::github::user::RepoActivity {
         use crate::github::user::{ProjectCounts, RepoActivity};
         let mut a = RepoActivity::default();
-        for (name, commits, prs) in [
-            ("octo/rocket", 900, 40),
-            ("bigcorp/a-really-long-repository-name-for-layout", 300, 12),
-            ("friends/site", 120, 3),
-            ("octo/dotfiles", 20, 0),
+        for (name, stars, commits, prs) in [
+            ("octo/rocket", 49_800, 900, 40),
+            (
+                "bigcorp/a-really-long-repository-name-for-layout",
+                1_234_567,
+                300,
+                12,
+            ),
+            ("friends/site", 0, 120, 3),
+            ("octo/dotfiles", 7, 20, 0),
         ] {
             a.projects.insert(
                 name.into(),
                 ProjectCounts {
                     url: format!("https://github.com/{name}"),
+                    stars,
                     commits,
                     prs,
                     ..ProjectCounts::default()
@@ -1463,7 +1496,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_card_has_the_seven_numbers_and_top_three() {
+    fn summary_card_has_the_eight_numbers_and_top_three() {
         let r = report();
         let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
         let out = summary(&r, &m);
@@ -1474,6 +1507,7 @@ mod tests {
             "pull requests",
             "new repositories",
             "4   projects contributed to",
+            "49,812   stars as of Dec 31, 2026 · own public repos",
             "longest streak (days)",
             "most active day",
             "best day · 8 contributions",
@@ -1492,6 +1526,70 @@ mod tests {
             assert_eq!(width(line), SUMMARY_WIDTH, "{line}");
         }
         assert!(out.lines().count() <= 34, "fits one screen:\n{out}");
+    }
+
+    fn row<'a>(out: &'a str, needle: &str) -> &'a str {
+        out.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle:?} in:\n{out}"))
+    }
+
+    #[test]
+    fn summary_shows_each_top_projects_stars_beside_its_contributions() {
+        let r = report();
+        let out = summary(&r, &Mode::styled(Tier::None, Glyphs::Unicode, 120));
+        assert!(row(&out, "top open-source projects").contains("★ stars now · contributions"));
+        assert!(
+            row(&out, "1  octo/rocket").contains("★ 49.8K  940 "),
+            "{out}"
+        );
+        // Someone else's repository, with more stars: contributions keep the order.
+        assert!(row(&out, "2  bigcorp/").contains("★ 1.23M  312 "), "{out}");
+        assert!(
+            row(&out, "3  friends/site").contains("★     0  123 "),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn summary_stars_are_dated_when_the_card_was_made_not_by_the_period() {
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
+        let mut r = report();
+        r.range.year = Some(2024);
+        r.range.since = "2024-01-01".into();
+        r.range.until = "2024-12-31".into();
+        let out = summary(&r, &m);
+        assert!(out.contains("Jan 1 → Dec 31, 2024"), "{out}");
+        assert!(row(&out, "own public repos").contains("stars as of Dec 31, 2026"));
+        r.totals.stars = 0;
+        assert!(row(&summary(&r, &m), "own public repos").contains(" 0   stars as of"));
+        r.totals.stars = 1;
+        assert!(row(&summary(&r, &m), "own public repos").contains(" 1   star as of"));
+    }
+
+    #[test]
+    fn summary_with_huge_numbers_fits_every_width() {
+        let mut r = report();
+        r.totals.stars = 123_456_789;
+        for p in &mut r.top_projects {
+            p.stars = 987_654_321;
+            p.contributions = 12_345_678;
+        }
+        for w in [28, 34, 40, 50, 63, 64, 120] {
+            for (glyphs, star) in [(Glyphs::Unicode, '★'), (Glyphs::Ascii, '*')] {
+                let out = summary(&r, &Mode::styled(Tier::None, glyphs, w));
+                let first = row(&out, "1  ");
+                let want = format!("{star} 987.65M  12,345,678");
+                assert!(first.contains(&want), "{w}: {out}");
+                assert!(out.contains("123,456,789   stars"), "{w}: {out}");
+                // Below 40 columns the calendar's key is wider than the screen.
+                if w >= 40 {
+                    for line in out.lines() {
+                        assert!(width(line) <= w, "{w}: {line}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1602,6 +1700,20 @@ mod tests {
         let ascii = summary(&r, &Mode::styled(Tier::None, Glyphs::Ascii, 80));
         assert!(ascii.chars().all(|c| (c as u32) < 0x80), "{ascii}");
         assert!(ascii.contains("@ best day"), "{ascii}");
+    }
+
+    #[test]
+    fn html_summary_shows_dated_stars_and_each_projects_stars() {
+        let page = html(&report(), false);
+        assert!(page.contains("\"stars\":49812"));
+        assert!(page.contains("\"stars\":1234567"));
+        for want in [
+            "\" stars\") + \" as of \" + md(made)",
+            "★ stars now · contributions",
+            "compact(p.stars)",
+        ] {
+            assert!(page.contains(want), "missing {want:?}");
+        }
     }
 
     #[test]
