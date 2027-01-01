@@ -82,7 +82,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
    largest type on the card; the dates under it say what period it covers. */
 .period { margin-top: 2.8cqw; }
 .hero { font-size: 9cqw; font-weight: 600; line-height: .95; letter-spacing: -0.04em; white-space: nowrap; overflow: hidden; }
-.private { font-size: 2.5cqw; line-height: 1.2; color: var(--color-muted); margin-top: .6cqw; white-space: nowrap; }
+.private { font-size: 2.4cqw; line-height: 1.2; color: var(--color-muted); margin-top: .6cqw; white-space: nowrap; }
 .dates { font-size: 3.2cqw; line-height: 1.2; color: var(--color-muted); margin-top: 1.2cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* The contribution calendar, as on the GitHub profile: one column per week, Monday
@@ -188,8 +188,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
   document.title = "@" + u.login + " · devstats";
 
   // The command that produced these numbers, as the user would type it.
-  var flag = r.year ? "--year " + r.year : r.period ? "--period " + r.period : "--since " + r.since + " --until " + r.until;
-  if (t.public_only) flag += " --public-only";
+  var flag = (t.public_only ? "--public-only " : "") + (r.year ? "--year " + r.year : r.period ? "--period " + r.period : "--since " + r.since + " --until " + r.until);
   card.appendChild(el("div", { class: "prompt", "aria-label": "Command: devstats --user " + u.login + " " + flag },
     el("span", { "aria-hidden": "true", text: "$\u00a0" }),
     el("span", { class: "cmd", text: "devstats --user " + u.login + " " + flag }),
@@ -212,6 +211,10 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
       el("a", { class: "link", href: profile, rel: "noopener", text: profile.replace(/^https:\/\//, "") }),
       el("div", { class: "stars" }, "★ ", el("b", { text: fmt(t.stars) }), (t.stars === 1 ? " star" : " stars") + " as of " + md(made) + ", " + made.getUTCFullYear()))));
 
+  // As `UserTotals::private_verb`: GitHub's calendar can't leave private work out, so a
+  // --public-only card never passes its numbers off as public.
+  var privateVerb = !t.public_only ? "" : t.contributions_include_private ? "include" : t.contributions_may_include_private ? "may include" : "";
+
   // The headline: total contributions, as the GitHub profile counts them, and the period.
   var dates = sameYear
     ? md(since) + " → " + md(until) + ", " + until.getUTCFullYear()
@@ -219,8 +222,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
   card.appendChild(el("section", { class: "period" },
     el("div", { class: "hero", text: fmt(t.contributions) + (t.contributions === 1 ? " contribution" : " contributions") }),
     el("div", { class: "dates", text: dates }),
-    // GitHub's calendar can't leave private work out, so never pass it off as public.
-    t.public_only && t.contributions_include_private && el("div", { class: "private", text: "contributions, calendar and streak include private work" })));
+    privateVerb && el("div", { class: "private", text: "contributions, calendar and streak " + privateVerb + " private work" })));
 
   // The contribution calendar: weeks start on Monday; at most the latest 53 weeks.
   var best = h.best_day;
@@ -279,7 +281,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
     stat(compact(t.repos_created), "new\nrepositories"),
     stat(compact(t.projects), "projects\ncontributed to"),
     stat(streak.days ? fmt(streak.days) : "—", "longest streak" + (streakDates ? "\n" + streakDates : "")),
-    stat(weekday ? weekday.day : "—", "most active day" + (t.public_only && t.contributions_include_private ? "\nwith private work" : ""))));
+    stat(weekday ? weekday.day : "—", "most active day" + (!privateVerb ? "" : privateVerb === "include" ? "\nwith private work" : "\nmay incl. private"))));
 
   // Top 3 open-source projects.
   var top = (data.top_projects || []).slice(0, 3);

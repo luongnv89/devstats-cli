@@ -159,10 +159,11 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
     }
 
     // GitHub's calendar can't leave private work out, so never pass it off as public.
-    if t.public_only && t.contributions_include_private {
-        let note =
-            "contributions, calendar, streak, best day and most active day include private work";
-        lines.extend(wrapped(mode, Role::Dim, note, 0, cw, 3));
+    if let Some(verb) = t.private_verb() {
+        let note = format!(
+            "contributions, calendar, streak, best day and most active day {verb} private work"
+        );
+        lines.extend(wrapped(mode, Role::Dim, &note, 0, cw, 3));
     }
 
     // The contribution calendar, as on the GitHub profile, best day marked.
@@ -836,7 +837,11 @@ fn highlight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
         Role::Lead,
         bars,
     ));
-    let share = format!("{}% of contributions", pct(t.commits, t.contributions));
+    // No share of a total that private work is, or may be, part of: the parts differ.
+    let share = match t.private_verb() {
+        Some(_) => String::new(),
+        None => format!("{}% of contributions", pct(t.commits, t.contributions)),
+    };
     rows.push(row(
         "commits",
         thousands(t.commits),
@@ -922,9 +927,9 @@ fn highlight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
         .iter()
         .flat_map(|r| highlight(mode, r, vw, inner))
         .collect();
-    if t.public_only && t.contributions_include_private {
-        let note = "contributions, calendar, streaks, active days and best day and month include private work; commits are public only";
-        lines.extend(wrapped(mode, Role::Dim, note, 0, inner, 5));
+    if let Some(verb) = t.private_verb() {
+        let note = format!("contributions, calendar, streaks, active days and best day and month {verb} private work; commits are public only");
+        lines.extend(wrapped(mode, Role::Dim, &note, 0, inner, 5));
     }
     lines
 }
@@ -1682,6 +1687,7 @@ mod tests {
         let mut r = report();
         r.totals.public_only = true;
         r.totals.contributions_include_private = true;
+        let share = "% of contributions";
         for w in [40, 63, 64, 120] {
             for glyphs in [Glyphs::Unicode, Glyphs::Ascii] {
                 let m = Mode::styled(Tier::None, glyphs, w);
@@ -1694,12 +1700,30 @@ mod tests {
                         s.split_whitespace().collect::<Vec<_>>().join(" ")
                     };
                     assert!(words(&out).contains(end), "{w}: {out}");
+                    assert!(
+                        words(&out).contains("day include private work")
+                            || words(&out).contains("month include private work")
+                    );
+                    assert!(!out.contains(share), "a ratio of unlike parts: {out}");
                     assert!(out.lines().all(|l| width(l) <= w), "{w}: {out}");
                 }
             }
         }
-        r.totals.contributions_include_private = false;
         let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
+        // Only the percentage goes: nothing is left dangling after the number.
+        let full = table(&r, &m);
+        let commits = row(&full, "│ commits ");
+        assert_eq!(commits.trim_matches(['│', ' ']), "commits       725");
+
+        r.totals.contributions_include_private = false;
+        r.totals.contributions_may_include_private = true;
+        for out in [summary(&r, &m), table(&r, &m)] {
+            assert!(out.contains(" may include"), "{out}");
+            assert!(!out.contains(share), "{out}");
+        }
+
+        r.totals.contributions_may_include_private = false;
+        assert!(table(&r, &m).contains("50% of contributions"));
         assert!(!summary(&r, &m).contains("private"));
         assert!(!table(&r, &m).contains("include private"));
     }
@@ -1780,6 +1804,22 @@ mod tests {
         ] {
             assert!(page.contains(want), "missing {want:?}");
         }
+    }
+
+    #[test]
+    fn html_cards_label_private_work_and_put_the_flag_before_the_dates() {
+        let verb = r#"var privateVerb = !t.public_only ? "" : t.contributions_include_private ? "include" : t.contributions_may_include_private ? "may include" : "";"#;
+        assert!(SUMMARY_TEMPLATE.contains(verb) && TEMPLATE.contains(verb));
+        for want in [
+            r#"privateVerb && el("div", { class: "private", text: "contributions, calendar and streak " + privateVerb + " private work" })"#,
+            r#"(!privateVerb ? "" : privateVerb === "include" ? "\nwith private work" : "\nmay incl. private")"#,
+            r#"var flag = (t.public_only ? "--public-only " : "") + (r.year ?"#,
+        ] {
+            assert!(SUMMARY_TEMPLATE.contains(want), "missing {want}");
+        }
+        let full = r#"if (privateVerb) {
+    card.appendChild(el("p", { class: "desc", text: "Contributions, streaks, active days, best day and month, and the charts of them " + privateVerb + " private work."#;
+        assert!(TEMPLATE.contains(full));
     }
 
     #[test]

@@ -38,6 +38,9 @@ pub struct Calendar {
     /// Contributions to private repositories this token cannot read: only a number, and
     /// included in `total` but not in the per-type counts.
     pub restricted: u64,
+    /// Contributions in `total` that are in no per-type count (discussions, for example):
+    /// GitHub does not say where they are, so they may be in private repositories.
+    pub unlisted: u64,
 }
 
 /// Counts from the Search API (each query is one request with `per_page=1`).
@@ -126,6 +129,7 @@ const CALENDAR_QUERY: &str = "query($login: String!, $from: DateTime!, $to: Date
       totalIssueContributions
       totalPullRequestContributions
       totalPullRequestReviewContributions
+      totalRepositoryContributions
       restrictedContributionsCount
     }
   }
@@ -239,6 +243,13 @@ fn merge_window(cal: &mut Calendar, c: &Value, start: NaiveDate, end: NaiveDate)
     cal.prs += n("totalPullRequestContributions");
     cal.reviews += n("totalPullRequestReviewContributions");
     cal.restricted += n("restrictedContributionsCount");
+    let typed = n("totalCommitContributions")
+        + n("totalIssueContributions")
+        + n("totalPullRequestContributions")
+        + n("totalPullRequestReviewContributions")
+        + n("totalRepositoryContributions")
+        + n("restrictedContributionsCount");
+    let mut total = 0;
     let weeks = c["contributionCalendar"]["weeks"].as_array();
     for day in weeks.into_iter().flatten().flat_map(|w| {
         w["contributionDays"]
@@ -253,9 +264,11 @@ fn merge_window(cal: &mut Calendar, c: &Value, start: NaiveDate, end: NaiveDate)
             continue;
         }
         let count = day["contributionCount"].as_u64().unwrap_or(0);
-        cal.total += count;
+        total += count;
         cal.days.push((d, count));
     }
+    cal.total += total;
+    cal.unlisted += total.saturating_sub(typed);
     cal.days.sort_by_key(|(d, _)| *d);
     cal.days.dedup_by_key(|(d, _)| *d);
 }
@@ -330,7 +343,7 @@ fn lists_full(c: &Value) -> bool {
 }
 
 /// The activity lists for `start..=end`, in halves (down to [`MIN_SPLIT_DAYS`]) while a
-/// list is full, so a month with more than 100 repositories is still counted exactly.
+/// list is full, so a month with 100 or more repositories is still counted exactly.
 fn activity_windows(
     client: &Client,
     login: &str,
@@ -346,7 +359,7 @@ fn activity_windows(
         }
         let mid = s + Duration::days(days / 2 - 1);
         client.ui.debug(&format!(
-            "more than 100 repositories in {s} → {e}; splitting it at {mid}"
+            "100 or more repositories in {s} → {e}; splitting it at {mid}"
         ));
         out.extend(activity_windows(client, login, s, mid)?);
         out.extend(activity_windows(client, login, mid + Duration::days(1), e)?);
@@ -805,6 +818,24 @@ mod tests {
             (5, 2, 1, 1)
         );
         assert_eq!(cal.restricted, 7);
+        assert_eq!(
+            cal.unlisted, 0,
+            "fewer days than typed counts: no underflow"
+        );
+
+        let c = json!({
+            "contributionCalendar": {"weeks": [
+                {"contributionDays": [{"date": "2026-01-02", "contributionCount": 20}]}
+            ]},
+            "totalCommitContributions": 5,
+            "totalIssueContributions": 1,
+            "totalPullRequestContributions": 2,
+            "totalPullRequestReviewContributions": 1,
+            "totalRepositoryContributions": 1,
+            "restrictedContributionsCount": 7
+        });
+        merge_window(&mut cal, &c, d("2026-01-01"), d("2026-12-31"));
+        assert_eq!(cal.unlisted, 3, "20 - 17");
     }
 
     #[test]

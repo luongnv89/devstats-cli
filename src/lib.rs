@@ -279,9 +279,9 @@ fn execute_user(
     let report = user::build(&data, &opts);
     let t = &report.totals;
     let tsv = cli.format == Format::Tsv || (cli.format == Format::Table && !out_mode.styled);
-    if tsv && t.public_only && t.contributions_include_private {
-        // The other formats say so themselves; a TSV record has no room for it.
-        ui.warn("contributions, active days and streaks include private contributions: GitHub's calendar can't be filtered");
+    // The other formats say so themselves; a TSV record has no room for it.
+    if let Some(verb) = t.private_verb().filter(|_| tsv) {
+        ui.warn(&format!("contributions, active days and streaks {verb} private contributions: GitHub's calendar can't be filtered"));
     }
     let text = match cli.format {
         Format::Json => output::user::json(&report),

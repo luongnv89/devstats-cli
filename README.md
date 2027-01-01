@@ -280,13 +280,23 @@ authorized for, are missed. No output names a private repository.
 reviewed), issues (opened, closed), reviews, projects and new repositories, and the insights
 and power level computed from them. GitHub's contribution calendar can't be filtered by
 visibility, so **the contribution total, the calendar, streaks, active days and the best
-day, weekday and month still include private contributions**. When they do, the cards and the
-JSON notes say so, `totals.contributions_include_private` is `true`, and TSV output prints a
-warning on stderr.
+day, weekday and month still count private contributions**. The cards, the JSON notes and a
+warning on stderr with TSV output say so, in one of two ways, each with its own field in the
+JSON:
 
-GitHub lists at most 100 repositories per query. devstats splits a month that reaches the
-limit, down to a week; if a week is still full, a note says which counts may be off, and the
-contribution total is treated as including private work.
+- "include private work" (`totals.contributions_include_private` is `true`): certain. GitHub
+  named a private repository the user contributed to or created, or counted contributions to
+  private repositories the token can't read.
+- "may include private work" (`totals.contributions_may_include_private` is `true`): possible,
+  but not proven. GitHub's list of repositories was cut off, or its total counts
+  contributions it lists nowhere, such as discussions.
+
+At most one of them is `true`. When both are `false`, there is no label: GitHub's counts
+leave no room for private work. Both fields are also in the JSON without `--public-only`,
+where the cards show no label.
+
+GitHub lists at most 100 repositories per query. devstats splits a month that lists 100 or
+more, down to a week; if a week is still full, a note says which counts may be off.
 
 Stars, forks and languages come from the public repositories the user owns; forks are left
 out unless you pass `--include-forks`.

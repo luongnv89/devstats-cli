@@ -81,10 +81,15 @@ pub struct UserProfile {
 pub struct UserTotals {
     /// Everything on the profile's contribution calendar in the range.
     pub contributions: u64,
-    /// Whether `contributions`, and so the calendar, streaks and best days, include
-    /// private work. GitHub's calendar can't be filtered, not even by --public-only.
-    /// Also true when a list was cut off, since private work may be in the rest.
+    /// True when `contributions`, and so the calendar, streaks and best days, certainly
+    /// include private work: GitHub named a private repository, or counted restricted
+    /// contributions. Its calendar can't be filtered, not even by --public-only.
     pub contributions_include_private: bool,
+    /// True when they may include private work but nothing proves it: a list was cut off,
+    /// or GitHub counted contributions it lists nowhere. Never true together with
+    /// `contributions_include_private`; when both are false,
+    /// GitHub's own counts leave no room for any.
+    pub contributions_may_include_private: bool,
     /// Contributions to private repositories the token cannot read, which GitHub gives
     /// only as a number (included in `contributions`). 0 when it can read them all.
     pub private_contributions: u64,
@@ -124,6 +129,23 @@ pub struct UserTotals {
     /// Repositories (any owner) with at least one commit, PR, issue or review by the
     /// user, private ones included unless --public-only.
     pub projects: usize,
+}
+
+impl UserTotals {
+    /// How a --public-only report must qualify its calendar numbers: they "include" or
+    /// "may include" private work. `None` when there is nothing to say. The HTML cards
+    /// make the same choice from the same fields.
+    pub fn private_verb(&self) -> Option<&'static str> {
+        if !self.public_only {
+            None
+        } else if self.contributions_include_private {
+            Some("include")
+        } else if self.contributions_may_include_private {
+            Some("may include")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -341,11 +363,12 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         .iter()
         .filter(|(name, _)| !data.activity.projects.contains_key(*name))
         .count();
+    let certain = cal.restricted > 0 || data.activity.private_seen;
     let totals = UserTotals {
         contributions: cal.total,
-        contributions_include_private: cal.restricted > 0
-            || data.activity.private_seen
-            || data.activity.truncated,
+        contributions_include_private: certain,
+        contributions_may_include_private: !certain
+            && (data.activity.truncated || cal.unlisted > 0),
         private_contributions: cal.restricted,
         public_only: o.public_only,
         commits: public_commits + private_commits,
@@ -410,9 +433,9 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
     if data.activity.truncated {
         notes.push(
             if o.public_only {
-                "A week had more than 100 repositories with contributions; GitHub lists only 100, so commits, reviews, projects and commits per day may be low."
+                "A week had 100 or more repositories with contributions; GitHub lists only 100, so commits, reviews, projects and commits per day may be low."
             } else {
-                "A week had more than 100 repositories with contributions; GitHub lists only 100, so projects and commits per day may be low, and commits in the repositories left out count as public."
+                "A week had 100 or more repositories with contributions; GitHub lists only 100, so projects and commits per day may be low. Commits in the repositories left out count as public, so the public/private split and the commit total may be off."
             }
             .into(),
         );
@@ -422,12 +445,9 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         notes.push("--public-only: commits, pull requests, issues, reviews, projects, new repositories and the power level count public repositories only.".into());
         notes.push(format!(
             "GitHub's contribution calendar can't be filtered by visibility. {}",
-            if cal.restricted > 0 || data.activity.private_seen {
-                "Contributions, the calendar, streaks, active days and the best day, weekday and month include private contributions."
-            } else if data.activity.truncated {
-                "Contributions, the calendar, streaks, active days and the best day, weekday and month may include private contributions."
-            } else {
-                "None of the contributions GitHub lists in this range are private."
+            match totals.private_verb() {
+                Some(verb) => format!("Contributions, the calendar, streaks, active days and the best day, weekday and month {verb} private contributions."),
+                None => "None of the contributions in this range are private.".into(),
             }
         ));
     } else {

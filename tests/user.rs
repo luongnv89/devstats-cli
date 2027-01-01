@@ -592,6 +592,7 @@ fn mock_march(server: &mut ServerGuard, readable: bool, restricted: u64) -> Vec<
         "totalIssueContributions": 0,
         "totalPullRequestContributions": 3 + 4 * extra,
         "totalPullRequestReviewContributions": 2 + 5 * extra,
+        "totalRepositoryContributions": extra,
         "restrictedContributionsCount": restricted
     }}}});
     let activity = json!({"data": {"user": {"contributionsCollection": {
@@ -762,7 +763,7 @@ fn another_users_token_counts_public_work_with_and_without_the_flag() {
         let r = march_json(&server, &["--public-only"]);
         assert_eq!(counts(&r), PUBLIC_ONLY);
         assert_eq!(has_note(&r, INCLUDES_PRIVATE), restricted > 0);
-        let none = "None of the contributions GitHub lists in this range are private.";
+        let none = "None of the contributions in this range are private.";
         assert_eq!(has_note(&r, none), restricted == 0);
     }
 }
@@ -794,6 +795,99 @@ fn public_only_says_which_numbers_include_private_work() {
         assert_eq!(tsv.lines().count(), 1);
         assert_eq!(err.contains(warning), labelled, "{err}");
         assert!(!show(&[]).0.contains(card), "only with --public-only");
+    }
+}
+
+/// `contributions_include_private` and `contributions_may_include_private`.
+fn privacy(r: &Value) -> (bool, bool) {
+    let flag = |k: &str| r["totals"][k].as_bool().unwrap_or_else(|| panic!("{k}"));
+    (
+        flag("contributions_include_private"),
+        flag("contributions_may_include_private"),
+    )
+}
+
+#[test]
+fn each_sign_of_private_work_is_enough_for_the_label() {
+    // One public commit, plus one thing: (what, calendar count for it, certain, possible).
+    for (sign, repositories, certain, possible) in [
+        ("nothing", 0, false, false),
+        ("listed", 0, true, false),
+        ("created", 1, true, false),
+        ("unlisted", 0, false, true),
+    ] {
+        let mut server = mockito::Server::new();
+        let _rest = mock_octo_rest(&mut server);
+        let _u = json_mock(&mut server, "/user", 200, json!({"login": "someone"}));
+        let commits = if sign == "listed" { 2 } else { 1 };
+        let days = if sign == "nothing" { 1 } else { 2 };
+        let mut calendar = calendar_body(&[("2026-03-02", days)], commits);
+        let mut activity = many_repos("a", "2026-03-02", 1, (sign == "listed") as usize);
+        let collection = "/data/user/contributionsCollection";
+        calendar.pointer_mut(collection).unwrap()["totalRepositoryContributions"] =
+            json!(repositories);
+        activity.pointer_mut(collection).unwrap()["repositoryContributions"] =
+            json!({"nodes": vec![json!({"repository": {"isPrivate": true}}); repositories]});
+        let (from, to) = MARCH;
+        let _c = window_mock(&mut server, "contributionCalendar", from, to, 200, calendar);
+        let list = "commitContributionsByRepository";
+        let _a = window_mock(&mut server, list, from, to, 200, activity);
+
+        let r = march_json(&server, &["--public-only"]);
+        assert_eq!(privacy(&r), (certain, possible), "{sign}");
+        assert_eq!(has_note(&r, INCLUDES_PRIVATE), certain, "{sign}");
+        assert_eq!(
+            has_note(&r, "month may include private"),
+            possible,
+            "{sign}"
+        );
+        let tsv = march(&server, &["--public-only", "--format", "tsv"]);
+        let err = String::from_utf8_lossy(&tsv.get_output().stderr).into_owned();
+        assert_eq!(err.contains("streaks include private"), certain, "{err}");
+        assert_eq!(
+            err.contains("streaks may include private"),
+            possible,
+            "{err}"
+        );
+
+        // Another user's token without the flag: no label, whatever the sign.
+        let card = devstats()
+            .args(["--user", "octo", "--since", from, "--until", to])
+            .args(["--token", TOKEN, "--api-url", &server.url()])
+            .envs([("FORCE_COLOR", "1"), ("NO_COLOR", "1")])
+            .assert()
+            .success();
+        let card = String::from_utf8_lossy(&card.get_output().stdout).into_owned();
+        assert!(!card.contains("include private"), "{card}");
+    }
+}
+
+#[test]
+fn a_dropped_connection_does_not_name_the_private_repository() {
+    let mut server = mockito::Server::new();
+    let _m = mock_march(&mut server, false, 0);
+    let mut own = mock_own_token(&mut server, &["octo/vault"]);
+    own.pop().unwrap().remove();
+    // Nothing listens on port 9, so following the redirect is a transport error, whose
+    // text starts with the URL.
+    let _down = server
+        .mock("GET", path("/repos/octo/vault/commits"))
+        .with_status(302)
+        .with_header("location", "http://127.0.0.1:9/repos/octo/vault/commits")
+        .create();
+    let run = devstats()
+        .args(["--user", "octo", "--since", MARCH.0, "--until", MARCH.1])
+        .args(["--token", TOKEN, "--api-url", &server.url(), "--verbose"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "network error on (a private repository)",
+        ))
+        .stderr(predicate::str::contains("cannot reach the GitHub API"));
+    let out = run.get_output();
+    for bytes in [&out.stdout, &out.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains("vault"), "{text}");
     }
 }
 
@@ -857,7 +951,7 @@ fn a_month_with_more_than_100_repositories_is_split_and_counted_exactly() {
     let r = march_json(&server, &["--public-only"]);
     assert_eq!(counts(&r)[..3], [80, 80, 0]);
     assert_eq!(r["totals"]["projects"], 80);
-    assert!(!has_note(&r, "more than 100 repositories"));
+    assert!(!has_note(&r, "100 or more repositories"));
     whole.assert();
 }
 
@@ -889,11 +983,16 @@ fn a_week_with_more_than_100_repositories_is_labelled() {
         [150, 120, 30],
         "octo/gone's 30 are among the calendar's 150 already"
     );
-    assert!(has_note(&r, "left out count as public"));
+    assert!(has_note(&r, "A week had 100 or more repositories"));
+    assert!(has_note(
+        &r,
+        "so the public/private split and the commit total may be off."
+    ));
     let r = run(&["--public-only"]);
     assert_eq!(counts(&r)[..3], [100, 100, 0], "never more than is public");
-    assert_eq!(r["totals"]["contributions_include_private"], true);
+    assert_eq!(privacy(&r), (false, true), "possible, not certain");
     assert!(has_note(&r, "weekday and month may include private"));
+    assert!(has_note(&r, "A week had 100 or more repositories"));
     assert!(has_note(
         &r,
         "commits, reviews, projects and commits per day may be low"
