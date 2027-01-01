@@ -277,6 +277,12 @@ fn execute_user(
         );
     };
     let report = user::build(&data, &opts);
+    let t = &report.totals;
+    let tsv = cli.format == Format::Tsv || (cli.format == Format::Table && !out_mode.styled);
+    // The other formats say so themselves; a TSV record has no room for it.
+    if let Some(verb) = t.private_verb().filter(|_| tsv) {
+        ui.warn(&format!("contributions, active days and streaks {verb} private contributions: GitHub's calendar can't be filtered"));
+    }
     let text = match cli.format {
         Format::Json => output::user::json(&report),
         Format::Table if out_mode.styled && cli.full => output::user::table(&report, &out_mode),
@@ -312,6 +318,7 @@ fn collect_user(
         year: range.year,
         period: range.period,
         today,
+        public_only: cli.public_only,
     };
     client.ui.progress_note(
         &login,
@@ -325,9 +332,12 @@ fn collect_user(
             }
             github::user::private_commits(client, &login, since, until, cli.jobs as usize)
         });
-        let srch = s.spawn(|| github::user::search_counts(client, &login, since, until));
-        let act = s
-            .spawn(|| github::user::repo_activity(client, &login, since, until, cli.jobs as usize));
+        let srch =
+            s.spawn(|| github::user::search_counts(client, &login, since, until, cli.public_only));
+        let act = s.spawn(|| {
+            let jobs = cli.jobs as usize;
+            github::user::repo_activity(client, &login, since, until, jobs, cli.public_only)
+        });
         let repos = github::user::owned_repos(client, &login).and_then(|all| {
             let repos: Vec<_> = all
                 .into_iter()
