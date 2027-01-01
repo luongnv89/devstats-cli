@@ -182,7 +182,8 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
     let best = h.best_day.as_ref();
     let best_date = best.and_then(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok());
     let streak = &h.longest_streak;
-    let stats: Vec<(String, String, Role)> = vec![
+    let stars = stars_label(r);
+    let mut stats: Vec<(String, String, Role)> = vec![
         (thousands(t.commits), commits, Role::Series(0)),
         (thousands(t.prs), "pull requests".into(), Role::Series(1)),
         (
@@ -195,11 +196,7 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
             "projects contributed to".into(),
             Role::Series(3),
         ),
-        (
-            thousands(t.stars),
-            stars_label(r, mode, cw),
-            Role::Series(1),
-        ),
+        (thousands(t.stars), stars.clone(), Role::Series(1)),
         (
             match streak.days {
                 0 => "-".into(),
@@ -234,6 +231,13 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         .max()
         .unwrap_or(0)
         .max(6);
+    // Whose repositories the stars are on, where it fits whole.
+    let scope = format!("{}own public repos", sep(mode));
+    if vw + 3 + width(&stars) + width(&scope) <= cw {
+        for (_, label, _) in stats.iter_mut().filter(|(_, l, _)| *l == stars) {
+            label.push_str(&scope);
+        }
+    }
     for (value, label, role) in &stats {
         let mut l = Line::new();
         l.pad(vw - width(value));
@@ -251,12 +255,13 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
             ("top open-source projects", format!("{star} stars now")),
             ("top projects", format!("{star} now")),
             ("top projects", star.to_string()),
+            ("projects", star.to_string()),
         ]
         .map(|(heading, stars)| (heading, format!("{stars}{}contributions", sep(mode))));
         let (heading, unit) = keys
             .iter()
             .find(|(heading, unit)| width(heading) + 2 + width(unit) <= cw)
-            .unwrap_or(&keys[2]);
+            .unwrap_or(&keys[3]);
         let mut title = Line::of(mode, Role::Title, heading);
         title.pad(cw.saturating_sub(title.width + width(unit)));
         title.push(mode, Role::Dim, unit);
@@ -330,23 +335,15 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
     }
 }
 
-/// The summary's stars label: `stars as of Dec 3, 2026 · own public repos`. The date is
-/// the day the card was made, since stars are a total and not gained in the period.
-/// A narrow card (`cw` cells of content) leaves out whose repositories they are.
-fn stars_label(r: &UserReport, mode: &Mode, cw: usize) -> String {
+/// The summary's stars label: `stars as of Dec 3, 2026`. The date is the day the card was
+/// made, since stars are a total and not gained in the period.
+fn stars_label(r: &UserReport) -> String {
     let day = r.generated_at.get(..10).unwrap_or_default();
     let day = NaiveDate::parse_from_str(day, "%Y-%m-%d")
         .map(|d| d.format("%b %-d, %Y").to_string())
         .unwrap_or_else(|_| "today".into());
     let star = if r.totals.stars == 1 { "star" } else { "stars" };
-    let label = format!("{star} as of {day}");
-    let scope = format!("{}own public repos", sep(mode));
-    let value = width(&thousands(r.totals.stars)).max(6) + 3;
-    if value + width(&label) + width(&scope) <= cw {
-        label + &scope
-    } else {
-        label
-    }
+    format!("{star} as of {day}")
 }
 
 /// The summary's streak label: `longest streak (days) · Mar 2 → Mar 4`, the dates
@@ -1607,6 +1604,10 @@ mod tests {
                 let want = format!("{star} 987.65M  12,345,678");
                 assert!(first.contains(&want), "{w}: {out}");
                 assert!(out.contains("123,456,789   stars"), "{w}: {out}");
+                let key = out
+                    .lines()
+                    .find(|l| l.contains("projects ") && l.contains(star));
+                assert!(key.is_some_and(|l| width(l) <= w), "{w}: {out}");
                 // Below 40 columns the calendar's key is wider than the screen.
                 if w >= 40 {
                     for line in out.lines() {
@@ -1754,6 +1755,13 @@ mod tests {
             "the date is kept whole: {narrow}"
         );
         assert!(narrow.contains("★ now · contributions"), "{narrow}");
+        // The widest number on the card decides what fits beside the stars.
+        let mut wide = r.clone();
+        wide.totals.stars = 5;
+        wide.totals.commits = 1_234_567;
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 53);
+        let out = summary(&wide, &m);
+        assert!(row(&out, "stars as of").ends_with("2026"), "{out}");
         let ascii = summary(&r, &Mode::styled(Tier::None, Glyphs::Ascii, 80));
         assert!(ascii.chars().all(|c| (c as u32) < 0x80), "{ascii}");
         assert!(ascii.contains("@ best day"), "{ascii}");
