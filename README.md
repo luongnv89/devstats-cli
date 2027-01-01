@@ -251,7 +251,7 @@ created. The top 3 projects are always public repositories, ranked by contributi
 time.
 
 Stars are totals on the day you run devstats, not stars gained in the period, so a card for
-a past `--year` shows today's stars; the card names the day. The user's count covers the
+a past `--year` shows today's stars; the card names the day (UTC). The user's count covers the
 public repositories they own (forks only with `--include-forks`). The count beside a top
 project is that repository's, whoever owns it, and is `top_projects[].stars` in the JSON.
 
