@@ -262,19 +262,33 @@ repos_created, active_days, longest_streak, current_streak, followers, power, po
 `--user` needs a token, because GitHub serves the contribution calendar only through its
 GraphQL API, which requires authentication.
 
-**Private repositories.** GitHub's calendar includes private contributions in the
-total, but it reports them only as a single number, even to the user's own token. So when the
-token belongs to the user being profiled (`gh auth login` as yourself, for example),
-devstats lists the private repositories the token can read, skipping forks and repositories
-not pushed in the range. It then counts the user's commits on each one's default branch,
-one request per repository. Those commits are added to the commit total, and the card
-shows them as "5,530 private". The private repositories also count toward projects
-contributed to, and the ones the user owns toward new repositories. The JSON splits the
-total into `totals.public_commits` and `totals.private_commits`. With another user's
-token, or with `--public-only`, only public repositories are counted. Private
+**Private repositories.** What GitHub reports depends on the token. For a private repository
+the token can read, GitHub counts the user's work like any other: it is in the contribution
+total, the commits, the reviews and the per-repository lists. Work in private repositories
+the token can't read is only one number, `totals.private_contributions`, inside the
+contribution total. devstats splits the commits by each repository's visibility into
+`totals.public_commits` and `totals.private_commits`, and the card shows the private part
+("5,530 private"). When the token belongs to the user being profiled (`gh auth login` as
+yourself, for example), devstats also scans the private repositories the token can read,
+one request per repository, skipping forks and repositories not pushed in the range. Commits
+on a default branch that GitHub's calendar did not list are added, so nothing is counted
+twice, and the private repositories the user created count toward new repositories. Private
 repositories the token can't read, such as those in SAML-protected organizations it isn't
-authorized for, are missed. Stars, forks and languages come from the
-public repositories the user owns; forks are left out unless you pass `--include-forks`.
+authorized for, are missed. No output names a private repository.
+
+`--public-only` counts public repositories only: commits, pull requests (opened, merged,
+reviewed), issues (opened, closed), reviews, projects and new repositories, and the insights
+and power level computed from them. GitHub's contribution calendar can't be filtered by
+visibility, so **the contribution total, the calendar, streaks, active days and the best
+day, weekday and month still include private contributions**. When they do, the cards and the
+JSON notes say so, `totals.contributions_include_private` is `true`, and TSV output prints a
+warning on stderr.
+
+GitHub lists at most 100 repositories per query. devstats splits a month that reaches the
+limit, down to a week; if a week is still full, a note says which counts may be off.
+
+Stars, forks and languages come from the public repositories the user owns; forks are left
+out unless you pass `--include-forks`.
 The power level uses devstats.info's formula (commits + 5 x PRs + 2 x issues + 10 x
 repositories created, on a log scale to 100). devstats.info's "Top X%" rank needs its
 community database, so the CLI doesn't show one.
@@ -343,7 +357,7 @@ given as a whole is counted once. An unknown name prints a warning and the other
 |---|---|---|
 | `-u, --user LOGIN` | | Profile one GitHub user instead of ranking contributors (see [One user's year](#one-users-year)) |
 | `--full` | off | With `--user`: every stat (and the full HTML card) instead of the summary |
-| `--public-only` | off | With `--user`: leave out the commits in private repositories, which are otherwise counted when the token is the user's own |
+| `--public-only` | off | With `--user`: count public repositories only. The contribution total, calendar and streaks can't be filtered; the report says when they include private work |
 | `-y, --year YEAR` | | Only count activity in this calendar year (2008 or later, not in the future); can't be combined with `--period`, `--since` or `--until` |
 | `--html [PATH]` | `devstats-report.html` | Also write the HTML report. Put it after the targets, or use `--html=PATH` |
 | `-f, --format` | `table` | `table`, `json`, or `tsv` on stdout |

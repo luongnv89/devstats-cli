@@ -52,8 +52,8 @@ body { min-height: 100vh; display: flex; flex-direction: column; align-items: ce
   padding: 5cqw 7cqw; display: flex; flex-direction: column;
 }
 /* Vertical budget, in cqw of a 125cqw-tall card: padding 10, prompt 4, who 11,
-   headline 15, calendar 21, stats 35, projects 18, footer 5 = 119. Nothing may
-   shrink: a section that does not fit must show, not collapse to nothing. */
+   headline 15 (18 with the --public-only line), calendar 21, stats 35, projects 18,
+   footer 5 = 122. Nothing may shrink: a section that does not fit must show, not collapse to nothing. */
 .card > * { flex-shrink: 0; }
 a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: .3em; }
@@ -82,6 +82,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
    largest type on the card; the dates under it say what period it covers. */
 .period { margin-top: 2.8cqw; }
 .hero { font-size: 9cqw; font-weight: 600; line-height: .95; letter-spacing: -0.04em; white-space: nowrap; overflow: hidden; }
+.private { font-size: 2.5cqw; line-height: 1.2; color: var(--color-muted); margin-top: .6cqw; white-space: nowrap; }
 .dates { font-size: 3.2cqw; line-height: 1.2; color: var(--color-muted); margin-top: 1.2cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* The contribution calendar, as on the GitHub profile: one column per week, Monday
@@ -188,6 +189,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
 
   // The command that produced these numbers, as the user would type it.
   var flag = r.year ? "--year " + r.year : r.period ? "--period " + r.period : "--since " + r.since + " --until " + r.until;
+  if (t.public_only) flag += " --public-only";
   card.appendChild(el("div", { class: "prompt", "aria-label": "Command: devstats --user " + u.login + " " + flag },
     el("span", { "aria-hidden": "true", text: "$\u00a0" }),
     el("span", { class: "cmd", text: "devstats --user " + u.login + " " + flag }),
@@ -216,7 +218,9 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
     : md(since) + ", " + since.getUTCFullYear() + " → " + md(until) + ", " + until.getUTCFullYear();
   card.appendChild(el("section", { class: "period" },
     el("div", { class: "hero", text: fmt(t.contributions) + (t.contributions === 1 ? " contribution" : " contributions") }),
-    el("div", { class: "dates", text: dates })));
+    el("div", { class: "dates", text: dates }),
+    // GitHub's calendar can't leave private work out, so never pass it off as public.
+    t.public_only && t.contributions_include_private && el("div", { class: "private", text: "contributions, calendar and streak include private work" })));
 
   // The contribution calendar: weeks start on Monday; at most the latest 53 weeks.
   var best = h.best_day;
@@ -310,12 +314,14 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
     brand,
     el("a", { class: "home", href: HOME, rel: "noopener", text: HOME.replace(/^https:\/\//, "") })));
 
-  // Shrink a number that would overflow its column (very large counts, long dates).
+  // Shrink text that would overflow its line (very large counts, a long command).
   function fit() {
-    Array.prototype.forEach.call(document.querySelectorAll(".hero, .stat .n"), function (b) {
+    Array.prototype.forEach.call(document.querySelectorAll(".hero, .stat .n, .cmd"), function (b) {
       b.style.fontSize = "";
       var size = parseFloat(getComputedStyle(b).fontSize);
-      while (b.scrollWidth > b.clientWidth + 1 && size > 8) { size -= 1; b.style.fontSize = size + "px"; }
+      // The command gives a little, then ends in an ellipsis: it must stay readable.
+      var least = b.className === "cmd" ? size * .8 : 8;
+      while (b.scrollWidth > b.clientWidth && size - 1 > least) { size -= 1; b.style.fontSize = size + "px"; }
     });
   }
   fit();
@@ -326,7 +332,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
   below.appendChild(el("p", { text: "Screenshot the card to share it." }));
   var details = el("details", null, el("summary", { text: "About these numbers" }));
   (data.notes || []).forEach(function (n) { details.appendChild(el("p", { text: n })); });
-  details.appendChild(el("p", { text: "Contributions are the total on @" + u.login + "'s GitHub profile. Stars are the total on the day the card was made on the public repositories they own, not stars gained in the period. Projects count every repository with a commit, pull request, issue or review by them; new repositories are those they created. Generated " + data.generated_at.slice(0, 10) + " by devstats " + data.version + "." }));
+  details.appendChild(el("p", { text: "Contributions are the total on @" + u.login + "'s GitHub profile. Stars are the total on the day the card was made on the public repositories they own, not stars gained in the period. Projects count every " + (t.public_only ? "public " : "") + "repository with a commit, pull request, issue or review by them; new repositories are those they created. Generated " + data.generated_at.slice(0, 10) + " by devstats " + data.version + "." }));
   below.appendChild(details);
 })();
 </script>

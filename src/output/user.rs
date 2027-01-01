@@ -158,6 +158,12 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
         lines.push(clip(mode, Role::Dim, &dates, cw));
     }
 
+    // GitHub's calendar can't leave private work out, so never pass it off as public.
+    if t.public_only && t.contributions_include_private {
+        let note = "contributions, calendar and streak include private work";
+        lines.extend(wrapped(mode, Role::Dim, note, 0, cw, 3));
+    }
+
     // The contribution calendar, as on the GitHub profile, best day marked.
     if !r.calendar.is_empty() {
         lines.push(Line::new());
@@ -189,7 +195,11 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
             "projects contributed to".into(),
             Role::Series(3),
         ),
-        (thousands(t.stars), stars_label(r, mode), Role::Series(1)),
+        (
+            thousands(t.stars),
+            stars_label(r, mode, cw),
+            Role::Series(1),
+        ),
         (
             match streak.days {
                 0 => "-".into(),
@@ -322,13 +332,21 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
 
 /// The summary's stars label: `stars as of Dec 3, 2026 · own public repos`. The date is
 /// the day the card was made, since stars are a total and not gained in the period.
-fn stars_label(r: &UserReport, mode: &Mode) -> String {
+/// A narrow card (`cw` cells of content) leaves out whose repositories they are.
+fn stars_label(r: &UserReport, mode: &Mode, cw: usize) -> String {
     let day = r.generated_at.get(..10).unwrap_or_default();
     let day = NaiveDate::parse_from_str(day, "%Y-%m-%d")
         .map(|d| d.format("%b %-d, %Y").to_string())
         .unwrap_or_else(|_| "today".into());
     let star = if r.totals.stars == 1 { "star" } else { "stars" };
-    format!("{star} as of {day}{}own public repos", sep(mode))
+    let label = format!("{star} as of {day}");
+    let scope = format!("{}own public repos", sep(mode));
+    let value = width(&thousands(r.totals.stars)).max(6) + 3;
+    if value + width(&label) + width(&scope) <= cw {
+        label + &scope
+    } else {
+        label
+    }
 }
 
 /// The summary's streak label: `longest streak (days) · Mar 2 → Mar 4`, the dates
@@ -902,9 +920,15 @@ fn highlight_lines(r: &UserReport, mode: &Mode, inner: usize) -> Vec<Line> {
     ));
 
     let vw = rows.iter().map(|r| width(&r.value)).max().unwrap_or(0);
-    rows.iter()
+    let mut lines: Vec<Line> = rows
+        .iter()
         .flat_map(|r| highlight(mode, r, vw, inner))
-        .collect()
+        .collect();
+    if t.public_only && t.contributions_include_private {
+        let note = "contributions, calendar, streaks, active days and best day and month include private work; commits are public only";
+        lines.extend(wrapped(mode, Role::Dim, note, 0, inner, 5));
+    }
+    lines
 }
 
 fn pct(part: u64, whole: u64) -> i64 {
@@ -1322,6 +1346,7 @@ mod tests {
                 year: Some(2026),
                 period: None,
                 today: d("2026-12-31"),
+                public_only: false,
             },
         );
         r.generated_at = "2026-12-31T10:00:00Z".into();
@@ -1651,6 +1676,33 @@ mod tests {
     }
 
     #[test]
+    fn public_only_cards_label_the_calendar_numbers_at_every_width() {
+        let mut r = report();
+        r.totals.public_only = true;
+        r.totals.contributions_include_private = true;
+        for w in [40, 63, 64, 120] {
+            for glyphs in [Glyphs::Unicode, Glyphs::Ascii] {
+                let m = Mode::styled(Tier::None, glyphs, w);
+                for (out, end) in [
+                    (summary(&r, &m), "include private work"),
+                    (table(&r, &m), "commits are public only"),
+                ] {
+                    let words = |s: &str| {
+                        let s = s.replace(['│', '|'], " ");
+                        s.split_whitespace().collect::<Vec<_>>().join(" ")
+                    };
+                    assert!(words(&out).contains(end), "{w}: {out}");
+                    assert!(out.lines().all(|l| width(l) <= w), "{w}: {out}");
+                }
+            }
+        }
+        r.totals.contributions_include_private = false;
+        let m = Mode::styled(Tier::None, Glyphs::Unicode, 120);
+        assert!(!summary(&r, &m).contains("private"));
+        assert!(!table(&r, &m).contains("include private"));
+    }
+
+    #[test]
     fn period_reads_as_days_then_years() {
         let m = Mode::styled(Tier::None, Glyphs::Unicode, 80);
         let with = |since: &str, until: &str| {
@@ -1697,6 +1749,11 @@ mod tests {
         }
         let narrow = strip(&summary(&r, &Mode::styled(Tier::None, Glyphs::Unicode, 40)));
         assert!(narrow.contains("latest weeks"), "{narrow}");
+        assert!(
+            narrow.contains("49,812   stars as of Dec 31, 2026\n"),
+            "the date is kept whole: {narrow}"
+        );
+        assert!(narrow.contains("★ now · contributions"), "{narrow}");
         let ascii = summary(&r, &Mode::styled(Tier::None, Glyphs::Ascii, 80));
         assert!(ascii.chars().all(|c| (c as u32) < 0x80), "{ascii}");
         assert!(ascii.contains("@ best day"), "{ascii}");

@@ -81,14 +81,20 @@ pub struct UserProfile {
 pub struct UserTotals {
     /// Everything on the profile's contribution calendar in the range.
     pub contributions: u64,
-    /// Contributions to private repositories (included in `contributions`).
+    /// Whether `contributions`, and so the calendar, streaks and best days, include
+    /// private work. GitHub's calendar can't be filtered, not even by --public-only.
+    pub contributions_include_private: bool,
+    /// Contributions to private repositories the token cannot read, which GitHub gives
+    /// only as a number (included in `contributions`). 0 when it can read them all.
     pub private_contributions: u64,
+    /// --public-only: every count below leaves private repositories out.
+    pub public_only: bool,
     /// `public_commits` + `private_commits`.
     pub commits: u64,
-    /// Commits the contribution calendar counts (public repositories).
+    /// Commits in public repositories.
     pub public_commits: u64,
-    /// Commits counted in the private repositories the token can read; 0 when they
-    /// were not scanned (see `private_scanned`).
+    /// Commits in the private repositories the token can read: those the calendar names,
+    /// plus those found by scanning (see `private_scanned`). 0 with --public-only.
     pub private_commits: u64,
     /// Whether private repositories were scanned: only with the user's own token,
     /// and not with --public-only.
@@ -101,7 +107,7 @@ pub struct UserTotals {
     pub prs_merged: u64,
     /// Pull requests opened in the range that the user reviewed.
     pub prs_reviewed: u64,
-    /// Review contributions on the calendar.
+    /// Review contributions on the calendar (in public repositories with --public-only).
     pub reviews: u64,
     /// Issues opened (Search API).
     pub issues: u64,
@@ -115,7 +121,7 @@ pub struct UserTotals {
     /// Own repositories created in the range (private ones too, when scanned).
     pub repos_created: usize,
     /// Repositories (any owner) with at least one commit, PR, issue or review by the
-    /// user, plus the private repositories with a commit by them, when scanned.
+    /// user, private ones included unless --public-only.
     pub projects: usize,
 }
 
@@ -247,6 +253,8 @@ pub struct Options {
     pub year: Option<i32>,
     pub period: Option<Period>,
     pub today: NaiveDate,
+    /// Count public repositories only; `UserData` was fetched that way.
+    pub public_only: bool,
 }
 
 const MONTHS: [&str; 12] = [
@@ -304,23 +312,52 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         })
         .map(|(name, n)| (name, *n))
         .collect();
-    let private_commits: u64 = private.iter().map(|(_, n)| n).sum();
+    let scanned: u64 = private.iter().map(|(_, n)| n).sum();
+    let commits_in = |private: bool| -> u64 {
+        let projects = data.activity.projects.values();
+        projects
+            .filter(|p| p.private == private)
+            .map(|p| p.commits)
+            .sum()
+    };
+    let (public_commits, private_commits) = if o.public_only {
+        (commits_in(false), 0)
+    } else {
+        // The calendar's total covers every repository the token can read, private ones
+        // too. Past GitHub's list limit it also covers repositories no list names, so a
+        // scanned one may be among them: move its commits over instead of adding them.
+        let named = commits_in(true);
+        let rest = cal.commits.saturating_sub(named);
+        let unlisted = rest.saturating_sub(commits_in(false));
+        let counted = if data.activity.truncated {
+            scanned.min(unlisted)
+        } else {
+            0
+        };
+        (rest - counted, named + scanned)
+    };
     let private_projects = private
         .iter()
         .filter(|(name, _)| !data.activity.projects.contains_key(*name))
         .count();
     let totals = UserTotals {
         contributions: cal.total,
+        contributions_include_private: cal.restricted > 0 || data.activity.private_seen,
         private_contributions: cal.restricted,
-        commits: cal.commits + private_commits,
-        public_commits: cal.commits,
+        public_only: o.public_only,
+        commits: public_commits + private_commits,
+        public_commits,
         private_commits,
         private_scanned: data.private.is_some(),
         private_repos_scanned: data.private.as_ref().map_or(0, |p| p.repos_scanned),
         prs: data.search.prs,
         prs_merged: data.search.prs_merged,
         prs_reviewed: data.search.prs_reviewed,
-        reviews: cal.reviews,
+        reviews: if o.public_only {
+            data.activity.projects.values().map(|p| p.reviews).sum()
+        } else {
+            cal.reviews
+        },
         issues: data.search.issues,
         issues_closed: data.search.issues_closed,
         stars: data.repos.iter().map(|r| r.stars).sum(),
@@ -368,20 +405,44 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         "Power level uses devstats.info's formula: commits + 5 x PRs + 2 x issues + 10 x repositories created, on a log scale to 100.".into(),
     ];
     if data.activity.truncated {
-        notes.push("A month had more than 100 repositories with contributions; GitHub lists only 100, so projects and commits per day may be slightly low.".into());
+        notes.push(
+            if o.public_only {
+                "A week had more than 100 repositories with contributions; GitHub lists only 100, so commits, reviews, projects and commits per day may be low."
+            } else {
+                "A week had more than 100 repositories with contributions; GitHub lists only 100, so projects and commits per day may be low, and commits in the repositories left out count as public."
+            }
+            .into(),
+        );
     }
     let n = crate::output::table::thousands;
-    match &data.private {
-        Some(p) => notes.push(format!(
-            "Commits include {} in private repositories: devstats scanned the {} private repositories this token can read that were pushed in the range, counting the user's commits on each default branch. Repositories the token cannot read are missing.",
-            n(private_commits),
-            n(p.repos_scanned as u64)
-        )),
-        None if cal.restricted > 0 => notes.push(format!(
-            "{} of the contributions were to private repositories; GitHub shows them only as a count, so commits cover public repositories. Run with the user's own token to count private commits too.",
-            n(cal.restricted)
-        )),
-        None => {}
+    if o.public_only {
+        notes.push("--public-only: commits, pull requests, issues, reviews, projects, new repositories and the power level count public repositories only.".into());
+        notes.push(format!(
+            "GitHub's contribution calendar can't be filtered by visibility. {}",
+            if totals.contributions_include_private {
+                "Contributions, the calendar, streaks, active days and the best day, weekday and month include private contributions."
+            } else {
+                "GitHub reported no private contributions in this range."
+            }
+        ));
+    } else {
+        if private_commits > 0 {
+            notes.push(format!(
+                "Commits include {} in private repositories this token can read.",
+                n(private_commits)
+            ));
+        }
+        if let Some(p) = &data.private {
+            notes.push(format!(
+                "devstats scanned the {} private repositories this token can read that were pushed in the range, for commits on the default branch that GitHub's calendar did not list. Repositories the token cannot read are missing.",
+                n(p.repos_scanned as u64)
+            ));
+        } else if cal.restricted > 0 {
+            notes.push(format!(
+                "{} of the contributions were to private repositories this token cannot read; GitHub shows them only as a count, so commits leave them out. Run with the user's own token to count private commits too.",
+                n(cal.restricted)
+            ));
+        }
     }
     notes.push("Top projects are public repositories, so the card names no private ones.".into());
     UserReport {
@@ -786,6 +847,7 @@ mod tests {
             year: None,
             period: None,
             today: d(today),
+            public_only: false,
         }
     }
 
@@ -988,12 +1050,12 @@ mod tests {
         let t = build(&data(Some(private)), &o).totals;
         assert_eq!(
             (t.commits, t.public_commits, t.private_commits),
-            (16, 10, 6)
+            (16, 6, 10)
         );
         assert_eq!((t.projects, t.repos_created), (2, 2));
         assert!(t.private_scanned);
         let t = build(&data(None), &o).totals;
-        assert_eq!((t.commits, t.private_commits, t.projects), (10, 0, 1));
+        assert_eq!((t.commits, t.private_commits, t.projects), (10, 4, 1));
         assert!(!t.private_scanned);
     }
 

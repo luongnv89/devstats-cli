@@ -80,7 +80,13 @@ impl Client {
     /// 202/204/404 mean. Fails only on network errors, repeated 5xx, or a rate limit
     /// that would take longer than `MAX_RATE_WAIT` to reset.
     pub fn get(&self, path_or_url: &str) -> Result<Resp> {
-        self.send(&self.url(path_or_url), None)
+        self.send(&self.url(path_or_url), None, false)
+    }
+
+    /// [`Client::get`] for a URL that names a private repository: the name stays out of
+    /// `--verbose` lines and error messages, which people paste into bug reports.
+    pub fn get_private(&self, path_or_url: &str) -> Result<Resp> {
+        self.send(&self.url(path_or_url), None, true)
     }
 
     /// POST a GraphQL query to the GraphQL endpoint that sits beside the REST base
@@ -93,10 +99,15 @@ impl Client {
             None => format!("{}/graphql", self.base),
         };
         let body = serde_json::json!({ "query": query, "variables": variables });
-        self.send(&url, Some(&body))
+        self.send(&url, Some(&body), false)
     }
 
-    fn send(&self, url: &str, body: Option<&Value>) -> Result<Resp> {
+    fn send(&self, url: &str, body: Option<&Value>, private: bool) -> Result<Resp> {
+        let shown = if private {
+            "(a private repository)"
+        } else {
+            url
+        };
         let method = if body.is_some() { "POST" } else { "GET" };
         let key = match body {
             Some(b) => format!("POST {url}\n{b}"),
@@ -110,7 +121,7 @@ impl Client {
             .filter(|h| h.body["errors"].is_null())
         {
             self.ui
-                .debug(&format!("{method} {url} → {} (cached)", hit.status));
+                .debug(&format!("{method} {shown} → {} (cached)", hit.status));
             return Ok(hit);
         }
         let mut attempt = 0u32;
@@ -132,9 +143,15 @@ impl Client {
                 Ok(r) => r,
                 Err(ureq::Error::Status(_, r)) => r,
                 Err(ureq::Error::Transport(t)) => {
+                    // A transport error's text starts with the URL.
+                    let t = if private {
+                        t.kind().to_string()
+                    } else {
+                        t.to_string()
+                    };
                     if attempt < 3 {
                         self.ui
-                            .debug(&format!("network error on {url}: {t}; retrying"));
+                            .debug(&format!("network error on {shown}: {t}; retrying"));
                         std::thread::sleep(self.backoff * attempt);
                         continue;
                     }
@@ -153,7 +170,7 @@ impl Client {
             let next = resp.header("link").and_then(parse_next_link);
             let last = resp.header("link").and_then(parse_last_page);
             self.ui.debug(&format!(
-                "{method} {url} → {status}{}",
+                "{method} {shown} → {status}{}",
                 remaining
                     .as_deref()
                     .map(|r| format!(" (rate limit left: {r})"))
@@ -208,7 +225,7 @@ impl Client {
             let max_attempts = if method == "POST" { 2 } else { 4 };
             if status >= 500 && attempt < max_attempts {
                 self.ui
-                    .debug(&format!("server error {status} on {url}; retrying"));
+                    .debug(&format!("server error {status} on {shown}; retrying"));
                 std::thread::sleep(self.backoff * attempt);
                 continue;
             }

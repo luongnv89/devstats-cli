@@ -253,6 +253,11 @@ a { color: inherit; }
     mini("Reviews", compact(t.prs_reviewed), "PRs reviewed"),
     mini("Issues", compact(t.issues), fmt(t.issues_closed) + " closed")));
 
+  // GitHub's calendar can't leave private work out, so never pass it off as public.
+  if (t.public_only && t.contributions_include_private) {
+    card.appendChild(el("p", { class: "desc", text: "Contributions, streaks, active days, best day and month, and the charts of them include private work. The other counts are public only." }));
+  }
+
   // Languages.
   var langs = (data.languages || []).slice(0, 5);
   if (langs.length) {

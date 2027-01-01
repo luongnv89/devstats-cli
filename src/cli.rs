@@ -55,7 +55,7 @@ pub struct Cli {
     #[arg(long)]
     pub full: bool,
 
-    /// With --user: leave private repositories out. By default, when the token is the user's own, their commits in the private repositories it can read are counted too
+    /// With --user: count public repositories only. By default, work in the private repositories the token can read counts too. The contribution total, calendar and streaks can't be filtered; the report says when they include private work
     #[arg(long)]
     pub public_only: bool,
 
