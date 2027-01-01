@@ -279,7 +279,7 @@ a:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; bor
     stat(compact(t.repos_created), "new\nrepositories"),
     stat(compact(t.projects), "projects\ncontributed to"),
     stat(streak.days ? fmt(streak.days) : "—", "longest streak" + (streakDates ? "\n" + streakDates : "")),
-    stat(weekday ? weekday.day : "—", "most active day")));
+    stat(weekday ? weekday.day : "—", "most active day" + (t.public_only && t.contributions_include_private ? "\nwith private work" : ""))));
 
   // Top 3 open-source projects.
   var top = (data.top_projects || []).slice(0, 3);

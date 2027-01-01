@@ -322,12 +322,11 @@ const ACTIVITY_LISTS: [&str; 4] = [
     "pullRequestReviewContributionsByRepository",
 ];
 
-/// Whether one of the per-repository lists reached GitHub's limit of 100 repositories,
-/// so others may be missing from it.
+/// Whether one of the lists reached GitHub's limit of 100 repositories, so others may be
+/// missing from it.
 fn lists_full(c: &Value) -> bool {
-    ACTIVITY_LISTS
-        .iter()
-        .any(|key| c[key].as_array().is_some_and(|l| l.len() >= 100))
+    let full = |l: &Value| l.as_array().is_some_and(|l| l.len() >= 100);
+    ACTIVITY_LISTS.iter().any(|key| full(&c[key])) || full(&c["repositoryContributions"]["nodes"])
 }
 
 /// The activity lists for `start..=end`, in halves (down to [`MIN_SPLIT_DAYS`]) while a

@@ -7,7 +7,7 @@
 
 ### Bug Fixes
 - `--user --public-only` counts public repositories only. It used to count private commits, pull requests, issues, reviews and projects as public when the token could read the private repositories. GitHub's contribution calendar can't be filtered by visibility, so the contribution total, calendar, streaks and best days still include private work; the cards, the JSON notes and a TSV warning now say so, and the JSON has `totals.public_only` and `totals.contributions_include_private`. (#25) @luongnv89
-- `totals.public_commits` and `totals.private_commits` follow each repository's visibility. Private commits that GitHub's calendar had already counted were reported as public, with `private_commits` at 0. The commit total was right and doesn't change. (#25) @luongnv89
+- `totals.public_commits` and `totals.private_commits` follow each repository's visibility. Private commits that GitHub's calendar had already counted were reported as public, with `private_commits` at 0. The commit total doesn't change, except that a private repository missing from a month's full list of 100 is no longer counted twice. (#25) @luongnv89
 - A month with more than 100 repositories is split into shorter queries, so projects and commits per day are no longer cut off at GitHub's list limit. (#25) @luongnv89
 - `--verbose` lines and error messages no longer name the private repositories `--user` scans. (#25) @luongnv89
 

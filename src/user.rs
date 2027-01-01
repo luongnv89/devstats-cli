@@ -83,6 +83,7 @@ pub struct UserTotals {
     pub contributions: u64,
     /// Whether `contributions`, and so the calendar, streaks and best days, include
     /// private work. GitHub's calendar can't be filtered, not even by --public-only.
+    /// Also true when a list was cut off, since private work may be in the rest.
     pub contributions_include_private: bool,
     /// Contributions to private repositories the token cannot read, which GitHub gives
     /// only as a number (included in `contributions`). 0 when it can read them all.
@@ -342,7 +343,9 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         .count();
     let totals = UserTotals {
         contributions: cal.total,
-        contributions_include_private: cal.restricted > 0 || data.activity.private_seen,
+        contributions_include_private: cal.restricted > 0
+            || data.activity.private_seen
+            || data.activity.truncated,
         private_contributions: cal.restricted,
         public_only: o.public_only,
         commits: public_commits + private_commits,
@@ -419,10 +422,12 @@ pub fn build(data: &UserData, o: &Options) -> UserReport {
         notes.push("--public-only: commits, pull requests, issues, reviews, projects, new repositories and the power level count public repositories only.".into());
         notes.push(format!(
             "GitHub's contribution calendar can't be filtered by visibility. {}",
-            if totals.contributions_include_private {
+            if cal.restricted > 0 || data.activity.private_seen {
                 "Contributions, the calendar, streaks, active days and the best day, weekday and month include private contributions."
+            } else if data.activity.truncated {
+                "Contributions, the calendar, streaks, active days and the best day, weekday and month may include private contributions."
             } else {
-                "GitHub reported no private contributions in this range."
+                "None of the contributions GitHub lists in this range are private."
             }
         ));
     } else {

@@ -160,7 +160,8 @@ pub fn summary(r: &UserReport, mode: &Mode) -> String {
 
     // GitHub's calendar can't leave private work out, so never pass it off as public.
     if t.public_only && t.contributions_include_private {
-        let note = "contributions, calendar and streak include private work";
+        let note =
+            "contributions, calendar, streak, best day and most active day include private work";
         lines.extend(wrapped(mode, Role::Dim, note, 0, cw, 3));
     }
 

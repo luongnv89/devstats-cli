@@ -285,7 +285,8 @@ JSON notes say so, `totals.contributions_include_private` is `true`, and TSV out
 warning on stderr.
 
 GitHub lists at most 100 repositories per query. devstats splits a month that reaches the
-limit, down to a week; if a week is still full, a note says which counts may be off.
+limit, down to a week; if a week is still full, a note says which counts may be off, and the
+contribution total is treated as including private work.
 
 Stars, forks and languages come from the public repositories the user owns; forks are left
 out unless you pass `--include-forks`.

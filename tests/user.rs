@@ -762,14 +762,14 @@ fn another_users_token_counts_public_work_with_and_without_the_flag() {
         let r = march_json(&server, &["--public-only"]);
         assert_eq!(counts(&r), PUBLIC_ONLY);
         assert_eq!(has_note(&r, INCLUDES_PRIVATE), restricted > 0);
-        let none = "GitHub reported no private contributions in this range.";
+        let none = "None of the contributions GitHub lists in this range are private.";
         assert_eq!(has_note(&r, none), restricted == 0);
     }
 }
 
 #[test]
 fn public_only_says_which_numbers_include_private_work() {
-    let card = "contributions, calendar and streak include private work";
+    let card = "contributions, calendar, streak, best day and most active";
     let full = "include private work; commits are public only";
     let warning = "contributions, active days and streaks include private contributions";
     for (readable, labelled) in [(true, true), (false, false)] {
@@ -870,7 +870,7 @@ fn a_week_with_more_than_100_repositories_is_labelled() {
     let (from, to) = ("2026-03-01", "2026-03-07");
     let calendar = calendar_body(&[("2026-03-02", 150)], 150);
     let _c = window_mock(&mut server, "contributionCalendar", from, to, 200, calendar);
-    let week = many_repos("a", "2026-03-02", 90, 10);
+    let week = many_repos("a", "2026-03-02", 100, 0);
     let list = "commitContributionsByRepository";
     let _a = window_mock(&mut server, list, from, to, 200, week);
     let run = |extra: &[&str]| -> Value {
@@ -886,12 +886,14 @@ fn a_week_with_more_than_100_repositories_is_labelled() {
     let r = run(&[]);
     assert_eq!(
         counts(&r)[..3],
-        [150, 110, 40],
+        [150, 120, 30],
         "octo/gone's 30 are among the calendar's 150 already"
     );
     assert!(has_note(&r, "left out count as public"));
     let r = run(&["--public-only"]);
-    assert_eq!(counts(&r)[..3], [90, 90, 0], "never more than is public");
+    assert_eq!(counts(&r)[..3], [100, 100, 0], "never more than is public");
+    assert_eq!(r["totals"]["contributions_include_private"], true);
+    assert!(has_note(&r, "weekday and month may include private"));
     assert!(has_note(
         &r,
         "commits, reviews, projects and commits per day may be low"
